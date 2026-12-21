@@ -443,7 +443,8 @@ function vueSaisie() {
       etat.src = lireSources(r.sources);
     } else {
       const b = brut.brouillon;
-      etat.form = b?.form ? { ...b.form } : { date: new Date().toISOString().slice(0, 10) };
+      const auj = new Date().toISOString().slice(0, 10);
+      etat.form = b?.form ? { ...b.form } : { date: rows.some((x) => x.date === auj) ? '' : auj };
       etat.src = b?.src ? { ...b.src } : {};
     }
     etat.formMode = etat.saisieMode + (corr ? etat.saisieDate : '');
@@ -473,7 +474,7 @@ function vueSaisie() {
         <div class="champ large"><label for="s-remarque">Remarque</label><input id="s-remarque" data-c="remarque" value="${esc(F.remarque || '')}" placeholder="ex. vacances du 2 au 16"></div>
       </div>
       <div id="apercu"></div>
-      <p class="actions">${corr ? '<button class="bouton" id="sCorriger">Enregistrer la correction</button>'
+      <p class="actions">${corr ? '<button class="bouton" id="sCorriger">Enregistrer la correction</button> <button class="bouton secondaire danger" id="sSupprimer">Supprimer ce relevé</button>'
         : '<button class="bouton" id="sValider">Valider le relevé</button> <button class="bouton secondaire" id="sBrouillon">Garder en brouillon</button>'}</p>`)}
     ${carte('Coûts annuels', `<p class="note">Factures annuelles en € TTC, saisies à la main.</p>
       <div class="defile"><table class="couts"><thead><tr><th>Année</th><th>Gaz €</th><th>Électricité €</th><th>Eau €</th><th>Remarque</th></tr></thead><tbody>
@@ -560,22 +561,34 @@ function vueSaisie() {
   const sauverReleves = async (liste, msg) => {
     const cols = colonnes();
     const texte = toCSV(liste, cols);
-    return enregistrer('releves', texte, msg, () => { brut.releves = liste; brut.entetesReleves = cols; });
+    return enregistrer('releves', texte, msg, () => { brut.releves = liste; brut.entetesReleves = cols; etat.form = null; etat.formMode = null; });
   };
 
   if (corr) $('#sCorriger').onclick = async () => {
     const al = apercu(); if (al.some((a) => a[0] === 'bloquant')) return toast('Corrigez les erreurs avant d’enregistrer.', true);
     const { r } = ligne();
     const liste = rechainer(rows.filter((x) => x.date !== etat.saisieDate).concat([{ ...rows.find((x) => x.date === etat.saisieDate), ...r }]));
-    if (await sauverReleves(liste, `Correction du relevé du ${etat.saisieDate}`)) { etat.saisieDate = r.date; etat.form = null; }
+    if (await sauverReleves(liste, `Correction du relevé du ${etat.saisieDate}`)) { etat.saisieDate = r.date; rendre(); toast(`Correction du relevé du ${dateFR(r.date)} enregistrée.`); }
+  };
+  if (corr) $('#sSupprimer').onclick = () => {
+    const dlg = $('#dlg'), d = etat.saisieDate;
+    dlg.innerHTML = `<form method="dialog" class="form"><h2>Supprimer le relevé du ${dateFR(d)} ?</h2>
+      <p>La ligne est retirée de releves.csv (un commit : elle reste récupérable dans l'historique du dépôt). Les index jour/nuit des relevés suivants sont recalculés.</p>
+      <p class="actions"><button class="bouton danger-plein" value="ok">Supprimer</button> <button class="bouton secondaire" value="annuler">Annuler</button></p></form>`;
+    dlg.onclose = async () => {
+      if (dlg.returnValue !== 'ok') return;
+      const liste = rechainer(rows.filter((x) => x.date !== d));
+      if (await sauverReleves(liste, `Suppression du relevé du ${d}`)) { etat.saisieDate = ''; rendre(); toast(`Relevé du ${dateFR(d)} supprimé.`); }
+    };
+    dlg.showModal();
   };
   else {
     $('#sValider').onclick = async () => {
       const al = apercu(); if (al.some((a) => a[0] === 'bloquant')) return toast('Corrigez les erreurs avant de valider.', true);
       const { r } = ligne();
       if (!(await sauverReleves(rechainer(rows.concat([r])), `Relevé du ${r.date}`))) return;
-      if (brut.brouillon) await enregistrer('brouillon', 'null\n', 'Brouillon vidé après validation', () => { brut.brouillon = null; });
-      etat.form = null; rendre();
+      if (brut.brouillon) await enregistrer('brouillon', 'null\n', 'Brouillon vidé après validation', () => { brut.brouillon = null; etat.form = null; etat.formMode = null; });
+      toast(`Relevé du ${dateFR(r.date)} enregistré.${brut.ecrivable ? '' : ' (démo : non enregistré dans le dépôt)'}`);
     };
     $('#sBrouillon').onclick = async () => {
       const b = { form: { ...F }, src: { ...etat.src }, maj: new Date().toLocaleString('fr-BE') };

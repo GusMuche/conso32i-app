@@ -107,3 +107,4 @@ textarea { font: inherit; padding: .5rem .6rem; border-radius: 8px; border: 1px 
 .alerte-saisie.bloquant { background: var(--chercher-bg); color: var(--chercher); } .alerte-saisie.attention { background: var(--piste-bg); color: var(--piste); } .alerte-saisie.info { background: var(--plan); color: var(--ink-2); }
 .bandeau-int { background: var(--piste-bg); padding: .4rem .7rem; border-radius: 8px; font-size: .875rem; }
 table.couts input { width: 100%; min-width: 70px; }
+.bouton.danger-plein { background: var(--chercher); }
