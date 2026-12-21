@@ -342,7 +342,7 @@ function vueGaz() {
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.gazUnite = b.dataset.u; rendre(); } };
   lierMeteo();
   barresReleves('gGaz', P, champ, 'gaz', u, 0, ciblePour('gaz'), voirMeteo() ? (Q) => serieMeteo(Q, 'dj', DJ, 'DJ / ' + uPas()) : null);
-  if (etat.d.meteo) graphique($('#gGazDJ'), { labels: P.map(libPer), unite: 'kWh / DJ', series: [{ cle: 'gaz', nom: 'Gaz par degré-jour', points: 3, data: P.map(gazParDJ) }] });
+  if (etat.d.meteo) graphique($('#gGazDJ'), { labels: P.map(libPer), unite: 'kWh / DJ', series: [{ cle: 'gaz', nom: 'Gaz par degré-jour', points: 3, trous: true, data: P.map(gazParDJ) }] });
   grapheAnnees('gGazAnnees', champ, u + ' / 30 j');
 }
 
