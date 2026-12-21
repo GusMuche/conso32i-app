@@ -148,3 +148,53 @@ export function lignesPivots(pers) {
     'Gaz (m³)': p.gaz, 'Eau (m³)': p.eau
   }));
 }
+
+// ---------- Météo (IRM, data/meteo.csv) ----------
+// Index des jours : date -> { dj, soleil }.
+export function indexMeteo(rows) {
+  const m = new Map();
+  for (const r of rows || []) if (/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) m.set(r.date, { dj: num(r.dj), soleil: num(r.soleil_h) });
+  return m;
+}
+
+// Somme des degrés-jours et des heures de soleil sur [debut, fin[. null si moins de 90 % des jours connus.
+function sommeMeteo(idx, debut, fin) {
+  let dj = 0, soleil = 0, nDj = 0, nSol = 0, n = 0;
+  for (let t = toDate(debut).getTime(); t < toDate(fin).getTime(); t += DAY) {
+    const j = idx.get(iso(new Date(t))); n++;
+    if (j?.dj != null) { dj += j.dj; nDj++; }
+    if (j?.soleil != null) { soleil += j.soleil; nSol++; }
+  }
+  return { dj: n && nDj >= 0.9 * n ? (dj / nDj) * n : null, soleil: n && nSol >= 0.9 * n ? (soleil / nSol) * n : null };
+}
+const decaler = (d, ans) => `${+d.slice(0, 4) + ans}${d.slice(4)}`.replace(/-02-29$/, '-02-28');
+
+// Ajoute à chaque période : dj, soleil (h), et la moyenne des mêmes dates les autres années (dj_ref, soleil_ref).
+export function ajouterMeteo(pers, idx) {
+  if (!idx.size) return false;
+  const annees = [...new Set([...idx.keys()].map((d) => +d.slice(0, 4)))];
+  for (const p of pers) {
+    Object.assign(p, sommeMeteo(idx, p.debut, p.date));
+    const autres = annees.map((a) => a - +p.date.slice(0, 4)).filter((k) => k !== 0)
+      .map((k) => sommeMeteo(idx, decaler(p.debut, k), decaler(p.date, k)));
+    const moy = (c) => { const v = autres.map((x) => x[c]).filter((x) => x != null); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+    p.dj_ref = moy('dj'); p.soleil_ref = moy('soleil');
+  }
+  return true;
+}
+
+// Proposition de raison météo pour un relevé (seuil ±20 % par défaut). null si la météo n'explique pas l'écart.
+// sens : +1 si la valeur est au-dessus de la normale, −1 en dessous.
+export function raisonMeteo(p, cle, sens, seuil = 20) {
+  const ecart = (a, b) => (a == null || b == null || !b ? null : Math.round((a / b - 1) * 100));
+  const s = ecart(p.soleil, p.soleil_ref), d = ecart(p.dj, p.dj_ref);
+  const h = (x) => Math.round(x);
+  if (['reseau', 'solaire', 'maison'].includes(cle) && s != null && Math.abs(s) >= seuil) {
+    const moins = s < 0;
+    const lien = cle === 'solaire' ? (moins ? sens < 0 : sens > 0) : cle === 'reseau' ? (moins ? sens > 0 : sens < 0) : false;
+    if (lien) return { ecart: s, texte: `${moins ? 'Moins' : 'Plus'} de soleil que d'habitude : ${h(p.soleil)} h contre ${h(p.soleil_ref)} h en moyenne les autres années (${s > 0 ? '+' : '−'}${Math.abs(s)} %, IRM). ${cle === 'solaire' ? `La production solaire ${moins ? 'baisse' : 'monte'} en proportion.` : `Les panneaux produisent ${moins ? 'moins' : 'plus'}, la maison ${moins ? 'prend plus' : 'prend moins'} au réseau.`}` };
+  }
+  if (cle === 'gaz' && d != null && Math.abs(d) >= seuil && Math.sign(d) === sens)
+    return { ecart: d, texte: `Période ${d > 0 ? 'plus froide' : 'plus douce'} que d'habitude : ${h(p.dj)} degrés-jours contre ${h(p.dj_ref)} en moyenne les autres années (${d > 0 ? '+' : '−'}${Math.abs(d)} %, IRM).` };
+  return null;
+}

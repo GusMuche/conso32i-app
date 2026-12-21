@@ -53,5 +53,12 @@ export function genererDemo() {
   const couts = [2022, 2023, 2024, 2025].map((a) => ({ annee: String(a), gaz_eur: String(Math.round(1400 * bruit(0.2))), elec_eur: String(Math.round(1100 * bruit(0.2))), eau_eur: '' }));
   const officielles = [2016, 2017, 2018].map((a) => ({ annee: String(a), jours: '365', gaz_m3: String(Math.round(1250 * bruit(0.1))), elec_jour_kwh: String(Math.round(1600 * bruit(0.1))), elec_nuit_kwh: String(Math.round(2100 * bruit(0.1))) }))
     .map((o) => ({ ...o, elec_total_kwh: String(+o.elec_jour_kwh + +o.elec_nuit_kwh) }));
-  return { releves: lignes.map((l) => Object.fromEntries(Object.entries(l).map(([k, v]) => [k, v == null ? '' : String(v)]))), couts, officielles };
+  // Météo fictive : température et soleil saisonniers, avec du bruit.
+  const meteo = [];
+  for (let t = Date.UTC(2021, 9, 1); t < auj.getTime() - 86400000; t += 86400000) {
+    const j = new Date(t), m = j.getUTCMonth() + 1;
+    const temp = 10.5 + 7.5 * -saison(m) + (r() - 0.5) * 8;
+    meteo.push({ date: iso(j), temp_moy: temp.toFixed(1), dj: Math.max(0, 16.5 - temp).toFixed(1), soleil_h: Math.max(0, 9 * soleil(m) * (r() * 1.4)).toFixed(1) });
+  }
+  return { meteo, releves: lignes.map((l) => Object.fromEntries(Object.entries(l).map(([k, v]) => [k, v == null ? '' : String(v)]))), couts, officielles };
 }
