@@ -1,6 +1,7 @@
-// Détection des points de bascule, reprise telle quelle du tableau de bord d'origine.
+// Détection des points de bascule, reprise du tableau de bord d'origine.
+// Ajouts : bornes de jours et date des panneaux arrière en paramètres (constantes de l'app).
 // Entrée : lignes au format du tableur (voir calc.lignesPivots).
-export const detecterPivots = (releves) => {
+export const detecterPivots = (releves, { jmin = 25, jmax = 35, arriereDepuis = null } = {}) => {
   const num = (v) => typeof v === 'number' ? v : (v === '' || v == null || isNaN(+v) ? null : +v);
   const jour = (v) => (v && typeof v === 'object' && v.date) ? v.date : String(v ?? '').slice(0, 10);
   const pts = releves
@@ -15,7 +16,7 @@ export const detecterPivots = (releves) => {
   const lib = (p) => MOIS[p.m - 1] + ' ' + p.y;
   const median = (a) => { const s = [...a].sort((x, y) => x - y), n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : null; };
   const mean = (a) => a.length ? a.reduce((t, v) => t + v, 0) / a.length : null;
-  const iArr = pts.findIndex((p) => p.arr > 1);
+  const iArr = arriereDepuis ? pts.findIndex((p) => p.mois >= arriereDepuis && p.arr > 0) : pts.findIndex((p) => p.arr > 1);
   const series = [
     {cle: 'maison', nom: 'Électricité maison', col: 'Conso maison', unite: 'kWh', seuil: 80},
     {cle: 'voiture', nom: 'Voiture', col: 'Voiture', unite: 'kWh', seuil: 100},
@@ -42,7 +43,7 @@ export const detecterPivots = (releves) => {
     const rem = [pts[i - 1], p].find((q) => q && q.rem && !/départ/i.test(q.rem));
     if (rem && (s.cle === 'reseau' || s.cle === 'maison')) return ['Piste', 'Remarque du relevé de ' + lib(rem) + ' : « ' + rem.rem + ' ».'];
     if (type === 'Pic' || type === 'Creux') {
-      if (p.j < 25 || p.j > 35) return ['Piste', 'Relevé sur ' + p.j + ' jours : ramené à 30 jours, l\u2019écart est accentué.'];
+      if (p.j < jmin || p.j > jmax) return ['Piste', 'Relevé sur ' + p.j + ' jours : ramené à 30 jours, l\u2019écart est accentué.'];
     }
     if (s.cle === 'reseau') {
       const ds = dev.solaire.d[i];
@@ -117,6 +118,8 @@ export const detecterPivots = (releves) => {
     // Pics et creux isolés
     for (let t = 0; t < n; t++) {
       if (d[t] == null || Math.abs(d[t]) < lim[t]) continue;
+      // Règle du tableur : relevés hors bornes (25–35 jours par défaut) exclus des pics et creux.
+      if (pts[t].j < jmin || pts[t].j > jmax) continue;
       const voisin = [t - 1, t + 1].some((u) => d[u] != null && Math.sign(d[u]) === Math.sign(d[t]) && Math.abs(d[u]) >= lim[u] * 0.6);
       if (voisin || paliers.some((p) => Math.abs(p - t) <= 1)) continue;
       add(s, d[t] > 0 ? 'Pic' : 'Creux', t, null, v[t], base[t], d[t]);

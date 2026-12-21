@@ -84,3 +84,26 @@ select, input { font: inherit; padding: .45rem .6rem; border-radius: 8px; border
 .carte-int h3 { text-transform: none; margin: 0 0 .3rem; }
 .carte-int p { margin: .3rem 0; }
 .rappel { margin: .5rem 0; font-weight: 600; }
+.bouton.petit { min-height: 36px; padding: .35rem .75rem; font-size: .875rem; }
+.bouton.danger { color: var(--chercher); }
+.bouton:disabled { opacity: .5; cursor: not-allowed; }
+.p-titre { font-size: .875rem; font-weight: 600; margin-top: .2rem; }
+dialog { border: 1px solid var(--bord); border-radius: 14px; background: var(--surface); color: var(--ink); width: min(560px, 94vw); padding: 1.2rem; }
+dialog::backdrop { background: rgba(0,0,0,.4); }
+dialog .form { max-width: none; }
+textarea { font: inherit; padding: .5rem .6rem; border-radius: 8px; border: 1px solid var(--axe); background: var(--surface); color: var(--ink); resize: vertical; }
+.form label small { color: var(--ink-2); font-size: .75rem; }
+.toast { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: .6rem 1rem; border-radius: 10px; z-index: 20; max-width: 92vw; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+.toast.erreur { background: var(--chercher); color: #fff; }
+.etapes { padding-left: 1.2rem; font-size: .9rem; } .etapes li { margin: .3rem 0; }
+.grille-saisie { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .75rem; margin: 1rem 0; }
+.champ { display: grid; gap: .25rem; font-size: .875rem; color: var(--ink-2); }
+.champ.large { grid-column: 1 / -1; }
+.ligne-champ { display: flex; gap: .4rem; } .ligne-champ input { flex: 1; min-width: 0; } .ligne-champ select { flex: 0 0 96px; width: 96px; font-size: .8rem; }
+.champ { min-width: 0; }
+.apercu { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: .5rem; background: var(--plan); border-radius: 10px; padding: .75rem; }
+.apercu div { display: grid; } .apercu span { font-size: .75rem; color: var(--ink-2); } .apercu strong { font-variant-numeric: tabular-nums; }
+.alerte-saisie { margin: .4rem 0; font-size: .875rem; padding: .35rem .6rem; border-radius: 8px; }
+.alerte-saisie.bloquant { background: var(--chercher-bg); color: var(--chercher); } .alerte-saisie.attention { background: var(--piste-bg); color: var(--piste); } .alerte-saisie.info { background: var(--plan); color: var(--ink-2); }
+.bandeau-int { background: var(--piste-bg); padding: .4rem .7rem; border-radius: 8px; font-size: .875rem; }
+table.couts input { width: 100%; min-width: 70px; }

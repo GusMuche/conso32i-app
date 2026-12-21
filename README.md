@@ -11,12 +11,17 @@ App web de suivi de l'électricité, du gaz et de l'eau d'une maison (Belgique).
 2. Créer un jeton sur <https://github.com/settings/personal-access-tokens/new> : accès au seul dépôt de données, permission *Contents* en lecture seule.
 3. Coller le jeton et enregistrer. Il est gardé dans le stockage local du navigateur et n'est envoyé qu'à `api.github.com`.
 
+Avec la permission *Contents* en **Read and write**, l'app enregistre directement dans le dépôt de données (un commit par action) : nouveau relevé, brouillon, correction, coûts annuels, raisons des points de bascule et événements ajoutés, constantes.
+
 Options d'adresse : `?demo` force la démo ; `?donnees=<url>` lit un dossier de données servi en local (prototype, ex. `python3 -m http.server` à la racine des deux dépôts puis `?donnees=../conso32i-datas/`).
 
 ## Données attendues (dépôt privé)
 
 - `data/releves.csv` (obligatoire) : `date, mois_ref, source, gaz_m3, eau_m3, elec_jour, elec_nuit, import_hp, import_hc, export_hp, export_hc, solaire_toit, solaire_arriere, voiture, remarque`. Gaz, eau et index jour/nuit sont cumulés ; import/export, solaire et voiture sont des valeurs de la période.
-- `data/couts.csv` : `annee, gaz_eur, elec_eur, eau_eur`.
+- `data/couts.csv` : `annee, gaz_eur, elec_eur, eau_eur, remarque` (factures annuelles saisies à la main).
+- `data/constantes.json` (facultatif) : `kwh_m3`, `base_dj`, `jours_min`, `jours_max`, `arriere_depuis` (AAAA-MM), `compteur_depuis` (AAAA-MM-JJ).
+- `data/brouillon.json` (facultatif) : relevé en cours de saisie.
+- Colonne `sources` de `releves.csv` (facultative) : source des champs non manuels, ex. `gaz_m3:photo;voiture:auto`.
 - `data/conso_officielles.csv` : consommations annuelles officielles (référence 2016–2018).
 - `explications-tendances.md` : textes d'aide et fiches des points de bascule.
 

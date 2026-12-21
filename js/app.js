@@ -1,8 +1,9 @@
 // Conso32i : interface. Données lues par data.js, calculs dans calc.js, points de bascule dans pivots.js.
-import { lireConfig, ecrireConfig, effacerConfig, chargerDonnees } from './data.js';
+import { lireConfig, ecrireConfig, effacerConfig, chargerDonnees, ecrireFichier, FICHIERS } from './data.js';
+import { toCSV } from './csv.js';
 import * as C from './calc.js';
 import { detecterPivots } from './pivots.js';
-import { lireExplications, mdEnHtml, STATUTS, statutDe } from './explications.js';
+import { lireExplications, mdEnHtml, STATUTS, statutDe, CATEGORIES, ecrireFiche, supprimerFiche } from './explications.js';
 import { graphique, toutDetruire, couleur } from './charts.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -27,33 +28,78 @@ const ENERGIES = {
 };
 const PIVOT_CLE = { 'Électricité maison': 'maison', 'Voiture': 'voiture', 'Solaire': 'solaire', 'Réseau net': 'reseau', 'Gaz': 'gaz', 'Eau': 'eau' };
 
-const etat = { cfg: lireConfig(), d: null, periodeMois: +(localStorage.getItem('conso32i.periode') ?? 24), gazUnite: 'm3', elecMode: 'par30', filtreEnergie: 'maison', filtreStatut: '' };
+const etat = { cfg: lireConfig(), brut: null, d: null, periodeMois: +(localStorage.getItem('conso32i.periode') ?? 24), gazUnite: 'm3', elecMode: 'par30', filtreEnergie: 'maison', filtreStatut: '', bilan: 'conso', elecCle: 'maison', saisieMode: 'nouveau', saisieDate: '' };
+
+// Constantes modifiables dans Réglages (data/constantes.json du dépôt de données).
+export const CONSTANTES = { kwh_m3: 11.27, base_dj: 16.5, jours_min: 25, jours_max: 35, arriere_depuis: '2026-07', compteur_depuis: '2026-11-01' };
+const K = () => ({ ...CONSTANTES, ...(etat.brut?.constantes || {}) });
 
 // ---------- Chargement ----------
 async function demarrer() {
   main.innerHTML = '<p class="chargement">Chargement des données…</p>';
   try {
-    const brut = await chargerDonnees(etat.cfg);
-    if (!brut) { etat.d = null; return rendre(); }
-    const releves = C.normaliserReleves(brut.releves);
-    const pers = C.periodes(releves, etat.cfg.kwhParM3 || 11.27);
-    const expl = lireExplications(brut.explications);
-    const pivots = detecterPivots(C.lignesPivots(pers)).map((p) => {
-      const cle = PIVOT_CLE[p.serie];
-      const fiche = expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
-      return { ...p, cle, fiche, statutCle: fiche?.statut || statutDe(p.statut) };
-    });
-    etat.d = { ...brut, releves, pers, expl, pivots, alertes: C.controler(releves), annees: C.parAnnee(pers) };
+    etat.brut = await chargerDonnees(etat.cfg);
+    if (!etat.brut) { etat.d = null; return rendre(); }
+    calculer();
   } catch (e) {
     etat.d = { erreur: e.message };
   }
   rendre();
 }
 
+// Tout est recalculé à partir des fichiers bruts (après chaque modification aussi).
+function calculer() {
+  const brut = etat.brut, k = K();
+  const releves = C.normaliserReleves(brut.releves);
+  const pers = C.periodes(releves, k.kwh_m3);
+  const expl = lireExplications(brut.explications);
+  const pivots = detecterPivots(C.lignesPivots(pers), { jmin: k.jours_min, jmax: k.jours_max, arriereDepuis: k.arriere_depuis }).map((p) => {
+    const cle = PIVOT_CLE[p.serie];
+    const fiche = expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
+    return { ...p, cle, fiche, statutCle: fiche?.statut || statutDe(p.statut) };
+  });
+  // Événements ajoutés à la main ou fiches sans point détecté : affichés comme événements.
+  const vus = new Set(pivots.map((p) => `${p.cle}-${p.mois}`));
+  const evenements = expl.fiches.filter((f) => /bascule/i.test(f.section) && !vus.has(f.id)).map((f) => {
+    const [cle, a, m] = f.id.split('-');
+    return { evenement: true, cle, mois: `${a}-${m}`, serie: ENERGIES[cle]?.nom || cle, type: f.manuel ? 'Événement ajouté' : 'Fiche', debut: moisFR(`${a}-${m}`), fiche: f, statutCle: f.statut, date: `${a}-${m}-15` };
+  });
+  const tous = [...pivots, ...evenements].sort((x, y) => (x.mois < y.mois ? 1 : x.mois > y.mois ? -1 : 0));
+  etat.d = { ...brut, releves, pers, expl, pivots: tous, alertes: C.controler(releves), annees: C.parAnnee(pers) };
+}
+
+// Enregistre un fichier dans le dépôt privé (un commit), puis recalcule.
+// En démo ou en dossier local, la modification reste en mémoire.
+async function enregistrer(cle, texte, message, appliquer) {
+  const chemin = FICHIERS[cle];
+  try {
+    if (etat.brut.ecrivable) {
+      const sha = await ecrireFichier(etat.cfg, chemin, texte, message, etat.brut.shas[chemin]);
+      etat.brut.shas[chemin] = sha;
+    }
+    appliquer();
+    calculer();
+    rendre();
+    toast(etat.brut.ecrivable ? 'Enregistré dans le dépôt privé.' : 'Non enregistré (démo ou dossier local) : modification gardée dans cette page seulement.');
+    return true;
+  } catch (e) {
+    toast(e.message, true);
+    return false;
+  }
+}
+function toast(t, erreur = false) {
+  const el = $('#toast'); el.textContent = t; el.className = 'toast' + (erreur ? ' erreur' : ''); el.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, erreur ? 8000 : 3500);
+}
+
 // ---------- Navigation ----------
-const VUES = { accueil: vueAccueil, electricite: vueElec, gaz: vueGaz, eau: vueEau, annees: vueAnnees, tendances: vueTendances, reglages: vueReglages };
+const VUES = { accueil: vueAccueil, electricite: vueElec, gaz: vueGaz, eau: vueEau, annees: vueAnnees, tendances: vueTendances, saisie: vueSaisie, reglages: vueReglages };
 function vueCourante() { const v = location.hash.slice(1); return VUES[v] ? v : 'accueil'; }
 window.addEventListener('hashchange', rendre);
+main.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-edit]'); if (!b) return;
+  const p = listePivots.courante?.[+b.dataset.edit]; if (p) editerFiche({ cle: p.cle, mois: p.mois, fiche: p.fiche, pivot: p.evenement ? null : p });
+});
 
 function rendre() {
   toutDetruire();
@@ -61,7 +107,7 @@ function rendre() {
   document.querySelectorAll('nav a').forEach((a) => a.setAttribute('aria-current', a.getAttribute('href') === '#' + v ? 'page' : 'false'));
   $('#bandeau').innerHTML = etat.d?.demo ? '<strong>Démo</strong> : données fictives. <a href="#reglages">Se connecter</a> pour voir vos données.' : '';
   $('#bandeau').hidden = !etat.d?.demo;
-  $('#source').textContent = etat.d?.pers?.length ? `Dernier relevé : ${dateFR(etat.d.releves.at(-1).date)} · ${etat.d.origine}` : '';
+  $('#source').textContent = etat.d?.pers?.length ? `Dernier relevé : ${dateFR(etat.d.releves.at(-1).date)}` : '';
   document.querySelectorAll('#periode button').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.m === etat.periodeMois)));
   $('#periode').hidden = !['electricite', 'gaz', 'eau', 'tendances'].includes(v) || !etat.d?.pers;
   if (v !== 'reglages' && !etat.d) return vueConnexion();
@@ -131,7 +177,7 @@ function vueAccueil() {
     ${aChercher ? `<p class="rappel"><a href="#tendances">${aChercher} point${aChercher > 1 ? 's' : ''} de bascule à expliquer</a></p>` : ''}
     ${carte('Derniers relevés', `<div class="defile"><table><thead><tr><th>Période</th><th>Jours</th><th>Maison</th><th>Voiture</th><th>Solaire</th><th>Réseau</th><th>Gaz m³</th><th>Eau m³</th></tr></thead><tbody>
       ${der.map((p) => `<tr><td>${dateFR(p.debut)} → ${dateFR(p.date)}</td><td class="n">${p.jours}</td><td class="n">${f0(p.maison)}</td><td class="n">${f0(p.voiture)}</td><td class="n">${f0(p.solaire)}</td><td class="n">${f0(p.reseau)}</td><td class="n">${f0(p.gaz)}</td><td class="n">${f1(p.eau)}</td></tr>`).join('')}
-    </tbody></table></div><p class="note">Valeurs du relevé (kWh sauf indication). Source du dernier relevé : ${esc(etat.d.releves.at(-1).source)}.</p>`)}
+    </tbody></table></div><p class="note">Valeurs du relevé (kWh sauf indication).</p>`)}
     ${alertes.length ? carte('Contrôles', `<ul>${alertes.map((a) => `<li>${dateFR(a.date)} : ${esc(a.texte)}</li>`).join('')}</ul>`, 'alerte') : ''}
     ${etat.d.pivots.length ? carte('Derniers points de bascule', listePivots(etat.d.pivots.slice(0, 3)) + '<p><a href="#tendances">Tous les points et tendances</a></p>') : ''}`;
 }
@@ -141,7 +187,7 @@ function vueElec() {
   const par30 = etat.elecMode === 'par30';
   const val = (p, c) => (par30 ? C.par30(p, c) : p[c]);
   const cles = ['maison', 'solaire', 'voiture', 'reseau'];
-  const num = etat.d.pers.filter((p, i, a) => p.numerique && i > 0 && a[i - 1].numerique);
+  const num = etat.d.pers.filter((p) => p.numerique && p.debut >= K().compteur_depuis);
   main.innerHTML = `
     <h1>Électricité</h1>
     <div class="bascule" role="group" aria-label="Affichage">
@@ -149,11 +195,14 @@ function vueElec() {
     </div>
     ${carte('Maison, solaire, voiture et réseau', zone('gElec', 340) + aide('aide-par-30-jours') +
       tableau(['Mois', 'Jours', ...cles.map((k) => ENERGIES[k].nom)], P.slice().reverse().map((p) => [libPer(p), p.jours, ...cles.map((k) => f0(val(p, k)))])))}
+    ${carte('Relevé par relevé', `<div class="bascule" role="group" aria-label="Énergie" id="puces">${cles.map((k) => `<button data-k="${k}" aria-pressed="${k === etat.elecCle}">${ENERGIES[k].nom}</button>`).join('')}</div>` + zone('gElecBarres', 300) + '<div id="gElecBarres-detail"></div><p class="note">Chaque barre : le relevé ramené à 30 jours. Touchez une barre pour le détail et la raison.</p>')}
     ${carte('Même mois, années précédentes : électricité maison', zone('gElecAnnees', 280) + '<p class="note">Par 30 jours, selon le mois couvert par le relevé.</p>')}
     ${num.length ? carte('Compteur numérique : heures pleines et creuses', zone('gHPHC', 240) + blocNumerique(num) + aide('aide-compteur-numerique')) : ''}`;
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.elecMode = b.dataset.m; rendre(); } };
   graphique($('#gElec'), { labels: P.map(libPer), unite: par30 ? 'kWh / 30 j' : 'kWh', series: cles.map((k) => ({ cle: k, nom: ENERGIES[k].nom, data: P.map((p) => val(p, k)) })) });
   grapheAnnees('gElecAnnees', 'maison', 'kWh / 30 j');
+  $('#puces').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.elecCle = b.dataset.k; rendre(); } };
+  barresReleves('gElecBarres', P, etat.elecCle, etat.elecCle, 'kWh');
   if (num.length) graphique($('#gHPHC'), { type: 'bar', empile: true, labels: num.map(libPer), unite: 'kWh', series: [
     { nom: 'Import HP', couleur: couleur('reseau'), data: num.map((p) => p.import_hp) },
     { nom: 'Import HC', couleur: couleur('maison'), data: num.map((p) => p.import_hc) }] });
@@ -183,7 +232,7 @@ function grapheAnnees(id, champ, unite, conv = (x) => x) {
 
 
 // Une barre par relevé (par 30 jours). Repère : même mois N−1. Point rouge : fiche ou point de bascule.
-// Relevés hors 25–35 jours en barre pâle. Toucher une barre affiche le détail et la fiche.
+// Toucher une barre affiche le détail (jours réels, alerte hors bornes) et la fiche, modifiable.
 function barresReleves(id, P, champ, cle, unite, dec = 0) {
   const tous = etat.d.pers;
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -191,22 +240,23 @@ function barresReleves(id, P, champ, cle, unite, dec = 0) {
   const nm1 = P.map((p) => { const m = `${+p.mois.slice(0, 4) - 1}${p.mois.slice(4)}`; const q = tous.find((x) => x.mois === m); return q ? C.par30(q, champ) : null; });
   const ficheDe = (p) => etat.d.expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
   const pivotDe = (p) => etat.d.pivots.find((q) => q.cle === cle && q.mois === p.mois);
-  const hors = (p) => p.jours < 25 || p.jours > 35;
-  const c = couleur(cle);
-  const fx = dec ? f1 : f0;
+  const k = K(), hors = (p) => p.jours < k.jours_min || p.jours > k.jours_max;
+    const fx = dec ? f1 : f0;
   const detail = (i) => {
     const p = P[i], fiche = ficheDe(p), piv = pivotDe(p);
     $('#' + id + '-detail').innerHTML = `<div class="details2">
       <div class="carte-int"><h3>${libPer(p)}</h3>
         <p><strong>${fx(v[i])} ${unite} / 30 j</strong> · brut ${fx(p[champ])} ${unite} sur ${p.jours} jours (${dateFR(p.debut)} → ${dateFR(p.date)})</p>
         <p>Même mois N−1 : ${fx(nm1[i])} ${unite} / 30 j ${nm1[i] != null ? '(' + delta(v[i], nm1[i], cle === 'solaire') + ')' : ''}</p>
-        ${hors(p) ? '<p class="statut piste"><span aria-hidden="true">!</span> Période de ' + p.jours + ' jours, hors 25–35 jours : exclue des pics et creux.</p>' : ''}</div>
+        ${hors(p) ? `<p class="statut piste"><span aria-hidden="true">!</span> Période de ${p.jours} jours, hors ${k.jours_min}–${k.jours_max} jours : exclue des pics et creux.</p>` : ''}</div>
       <div class="carte-int">${fiche ? `<h3>${esc(fiche.titre)}</h3>${statutBadge(fiche.statut)}${mdEnHtml(fiche.texte)}`
-        : piv ? `<h3>${esc(piv.type)}</h3>${statutBadge(piv.statutCle)}<p>${esc(piv.explication)}</p><p class="note">Explication automatique. Ajoutez une fiche <code>${cle}-${p.mois}</code> pour la remplacer.</p>`
-        : `<p class="note">Pas de fiche pour ce relevé. Pour en ajouter une : <code>${cle}-${p.mois}</code> dans le fichier d'explications.</p>`}</div></div>`;
+        : piv ? `<h3>${esc(piv.type)}</h3>${statutBadge(piv.statutCle)}<p>${esc(piv.explication)}</p><p class="note">Explication automatique.</p>`
+        : '<p class="note">Pas de raison notée pour ce relevé.</p>'}
+        <p class="actions"><button class="bouton petit" id="${id}-raison">${fiche ? 'Modifier la raison' : 'Ajouter une raison'}</button></p></div></div>`;
+    $('#' + id + '-raison').onclick = () => editerFiche({ cle, mois: p.mois, fiche, pivot: piv });
   };
   graphique($('#' + id), { type: 'bar', labels: P.map(libPer), unite: unite + ' / 30 j', onClic: detail, series: [
-    { cle, nom: ENERGIES[cle].nom, data: v, couleurs: P.map((p) => (hors(p) ? c + '59' : c)) },
+    { cle, nom: ENERGIES[cle].nom, data: v },
     { nom: 'Même mois N−1', couleur: css('--ink'), data: nm1, repere: 'line', taille: 10 },
     { nom: 'Fiche ou point de bascule', couleur: css('--s-8'), data: P.map((p, i) => (ficheDe(p) || pivotDe(p) ? v[i] : null)), repere: 'circle', taille: 5 }] });
   if (P.length) detail(P.length - 1);
@@ -218,7 +268,7 @@ function vueGaz() {
   main.innerHTML = `
     <h1>Gaz</h1>
     <div class="bascule" role="group" aria-label="Unité"><button data-u="m3" aria-pressed="${!kwh}">m³</button><button data-u="kwh" aria-pressed="${kwh}">kWh</button></div>
-    ${carte('Consommation par 30 jours', zone('gGaz') + '<div id="gGaz-detail"></div><p class="note">Touchez une barre pour le détail. Barres pâles : relevés hors 25–35 jours.</p>' + aide('aide-gaz-kwh') + tableau(['Mois', 'Jours', 'm³', 'kWh', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f0(p.gaz), f0(p.gaz_kwh), f0(C.par30(p, 'gaz'))])))}
+    ${carte('Consommation par 30 jours', zone('gGaz') + '<div id="gGaz-detail"></div><p class="note">Chaque barre : le relevé ramené à 30 jours. Touchez une barre pour le détail et la raison.</p>' + aide('aide-gaz-kwh') + tableau(['Mois', 'Jours', 'm³', 'kWh', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f0(p.gaz), f0(p.gaz_kwh), f0(C.par30(p, 'gaz'))])))}
     ${carte('Même mois, années précédentes', zone('gGazAnnees', 280))}
     ${carte('Degrés-jours (bientôt)', `<p class="note">La comparaison au froid de chaque période (degrés-jours, base 16,5 °C, Namur) arrive avec la collecte météo de la phase D : kWh de gaz par degré-jour, consommation corrigée du climat.</p>${aide('aide-degres-jours')}`)}`;
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.gazUnite = b.dataset.u; rendre(); } };
@@ -230,7 +280,7 @@ function vueEau() {
   const P = persFiltrees();
   main.innerHTML = `
     <h1>Eau</h1>
-    ${carte('Consommation par 30 jours', zone('gEau') + '<div id="gEau-detail"></div><p class="note">Touchez une barre pour le détail. Barres pâles : relevés hors 25–35 jours.</p>' + tableau(['Mois', 'Jours', 'm³', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f1(p.eau), f1(C.par30(p, 'eau'))])))}
+    ${carte('Consommation par 30 jours', zone('gEau') + '<div id="gEau-detail"></div><p class="note">Chaque barre : le relevé ramené à 30 jours. Touchez une barre pour le détail et la raison.</p>' + tableau(['Mois', 'Jours', 'm³', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f1(p.eau), f1(C.par30(p, 'eau'))])))}
     ${carte('Même mois, années précédentes', zone('gEauAnnees', 280))}`;
   barresReleves('gEau', P, 'eau', 'eau', 'm³', 1);
   grapheAnnees('gEauAnnees', 'eau', 'm³ / 30 j');
@@ -238,33 +288,101 @@ function vueEau() {
 
 function vueAnnees() {
   const { annees, couts, officielles } = etat.d;
-  const cout = (a) => couts.find((c) => +c.annee === a) || {};
+  const cout = (a) => { const c = couts.find((x) => +x.annee === a) || {}; return { gaz: C.num(c.gaz_eur), elec: C.num(c.elec_eur), eau: C.num(c.eau_eur) }; };
+  const totalCout = (c) => (c.gaz == null && c.elec == null && c.eau == null ? null : (c.gaz || 0) + (c.elec || 0) + (c.eau || 0));
+  const eur = (v) => (v == null ? '–' : f0(v) + ' €');
   const lignes = annees.slice().reverse().map((l) => {
-    const c = cout(l.annee), ge = C.num(c.gaz_eur), ee = C.num(c.elec_eur);
+    const c = cout(l.annee);
     const etatAn = l.enCours ? ' <span class="badge">en cours</span>' : !l.complete ? ' <span class="badge">partielle</span>' : '';
-    return [l.annee + etatAn, l.jours, f0(l.maison), f0(l.voiture), f0(l.solaire), f0(l.reseau), f0(l.gaz), f0(l.gaz_kwh), f1(l.eau), ge == null ? '–' : f0(ge) + ' €', ee == null ? '–' : f0(ee) + ' €',
-      ge != null && l.gaz_kwh ? f2(ge / l.gaz_kwh) : '–', ee != null && l.reseau ? f2(ee / l.reseau) : '–'];
+    return [l.annee + etatAn, l.jours, f0(l.maison), f0(l.voiture), f0(l.solaire), f0(l.reseau), f0(l.gaz), f0(l.gaz_kwh), f1(l.eau), eur(c.gaz), eur(c.elec), eur(c.eau), eur(totalCout(c))];
   });
   const off = officielles.filter((o) => +o.annee >= 2016 && +o.annee <= 2018);
   const moy = (k) => { const v = off.map((o) => C.num(o[k])).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   const pleines = annees.filter((l) => l.complete);
+
+  // Bilan : chaque année comparée à la précédente.
+  const conso = etat.bilan === 'conso';
+  const champsC = [['maison', 'Maison', 'kWh'], ['voiture', 'Voiture', 'kWh'], ['solaire', 'Solaire', 'kWh'], ['reseau', 'Réseau net', 'kWh'], ['gaz', 'Gaz', 'm³'], ['eau', 'Eau', 'm³']];
+  const bilan = annees.slice(1).reverse().map((l) => {
+    const p = annees.find((x) => x.annee === l.annee - 1);
+    if (conso) return [l.annee + (l.complete ? '' : ' <span class="badge">partielle</span>'), ...champsC.map(([k, , u]) => {
+      const j = l[k] == null ? null : l[k] / l.jours, jp = p?.[k] == null ? null : p[k] / p.jours;
+      return j == null ? '–' : `${(u === 'm³' ? f2 : f1)(j)} <small>${u}/j</small> ${delta(j, jp, k === 'solaire')}`;
+    })];
+    const c = cout(l.annee), cp = cout(l.annee - 1), t = totalCout(c), tp = totalCout(cp);
+    return [String(l.annee), ...[['gaz', c.gaz, cp.gaz], ['elec', c.elec, cp.elec], ['eau', c.eau, cp.eau], ['total', t, tp]].map(([, v, vp]) => (v == null ? '–' : `${eur(v)} ${delta(v, vp)}`)),
+      c.gaz != null && l.gaz ? f2(c.gaz / l.gaz) : '–', c.gaz != null && l.gaz_kwh ? f2(c.gaz / l.gaz_kwh) : '–', c.elec != null && l.reseau ? f2(c.elec / l.reseau) : '–', c.eau != null && l.eau ? f2(c.eau / l.eau) : '–'];
+  });
+  const tetesBilan = conso ? ['Année', ...champsC.map(([, n]) => n + ' par jour')] : ['Année', 'Gaz', 'Électricité', 'Eau', 'Total', '€/m³ gaz', '€/kWh gaz', '€/kWh réseau', '€/m³ eau'];
+
   main.innerHTML = `
     <h1>Par année</h1>
-    ${carte('Électricité par année civile', zone('gAnnees', 300) + '<p class="note">Années civiles, relevés répartis au prorata des jours. La première et la dernière année sont partielles.</p>')}
-    ${carte('Tableau annuel', `<div class="defile"><table><thead><tr><th>Année</th><th>Jours</th><th>Maison kWh</th><th>Voiture kWh</th><th>Solaire kWh</th><th>Réseau kWh</th><th>Gaz m³</th><th>Gaz kWh</th><th>Eau m³</th><th>Coût gaz</th><th>Coût élec</th><th>€/kWh gaz</th><th>€/kWh réseau</th></tr></thead>
+    ${carte('Électricité par année civile', zone('gAnnees', 300) + '<p class="note">Années civiles, relevés répartis au prorata des jours. Seules les années complètes sont affichées.</p>')}
+    ${carte('Bilan par rapport à l’année précédente', `<div class="bascule" role="group" aria-label="Bilan" id="bBilan"><button data-b="conso" aria-pressed="${conso}">Consommation</button><button data-b="couts" aria-pressed="${!conso}">Coûts</button></div>
+      <div class="defile"><table><thead><tr>${tetesBilan.map((t) => `<th>${t}</th>`).join('')}</tr></thead><tbody>${bilan.map((l) => `<tr>${l.map((v, i) => `<td${i ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      <p class="note">${conso ? 'Consommation moyenne par jour, pour comparer aussi les années partielles. Écart en % par rapport à l’année précédente (vert : favorable).' : 'Factures annuelles saisies à la main (écran Saisie). €/kWh réseau = facture électricité ÷ électricité nette prise au réseau, indicatif.'}</p>`)}
+    ${carte('Tableau annuel', `<div class="defile"><table><thead><tr><th>Année</th><th>Jours</th><th>Maison kWh</th><th>Voiture kWh</th><th>Solaire kWh</th><th>Réseau kWh</th><th>Gaz m³</th><th>Gaz kWh</th><th>Eau m³</th><th>Coût gaz</th><th>Coût élec</th><th>Coût eau</th><th>Total</th></tr></thead>
       <tbody>${lignes.map((l) => `<tr>${l.map((v, i) => `<td${i ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-      <p class="note">€/kWh réseau = facture électricité ÷ électricité nette prise au réseau, indicatif (la facture ne suit pas l'année civile).</p>`)}
+      <p class="note"><a href="#saisie">Saisir ou corriger les coûts annuels</a></p>`)}
     ${off.length ? carte('Référence officielle 2016–2018', `<p>Moyenne annuelle avant panneaux et voiture : <strong>${f0(moy('gaz_m3'))} m³</strong> de gaz et <strong>${f0(moy('elec_total_kwh'))} kWh</strong> d'électricité (${f0(moy('elec_jour_kwh'))} jour, ${f0(moy('elec_nuit_kwh'))} nuit).</p>`) : ''}`;
+  $('#bBilan').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.bilan = b.dataset.b; rendre(); } };
   graphique($('#gAnnees'), { type: 'bar', labels: pleines.map((l) => String(l.annee)), unite: 'kWh', series: ['maison', 'solaire', 'voiture', 'reseau'].map((k) => ({ cle: k, nom: ENERGIES[k].nom, data: pleines.map((l) => l[k]) })) });
 }
 
 function listePivots(liste) {
   if (!liste.length) return '<p>Aucun point de bascule pour ce filtre.</p>';
-  return `<ul class="pivots">${liste.map((p) => `<li class="pivot">
+  listePivots.courante = liste;
+  return `<ul class="pivots">${liste.map((p, i) => `<li class="pivot">
     <div class="p-tete"><span class="p-type">${esc(p.type)}</span> <strong>${esc(p.serie)}</strong>, ${esc(p.debut)}${p.fin ? ' → ' + esc(p.fin) : ''} ${statutBadge(p.statutCle)}</div>
-    <div class="p-chiffres">${f0(p.valeur)} ${p.unite} par 30 jours contre ${f0(p.reference)} d'habitude${p.ecart_pct != null ? ` (${p.ecart_pct > 0 ? '+' : '−'}${Math.abs(p.ecart_pct)} %)` : ''}</div>
-    <div class="p-texte">${p.fiche?.texte ? mdEnHtml(p.fiche.texte) : `<p>${esc(p.explication)}</p><p class="note">Explication automatique. Pour la remplacer, ajoutez une fiche <code>${p.cle}-${p.mois}</code> dans le fichier d'explications.</p>`}</div>
+    ${p.valeur != null ? `<div class="p-chiffres">${f0(p.valeur)} ${p.unite} par 30 jours contre ${f0(p.reference)} d'habitude${p.ecart_pct != null ? ` (${p.ecart_pct > 0 ? '+' : '−'}${Math.abs(p.ecart_pct)} %)` : ''}</div>` : ''}
+    ${p.fiche?.titre && p.evenement ? `<div class="p-titre">${esc(p.fiche.titre)}${p.fiche.categorie ? ' · ' + esc(CATEGORIES[p.fiche.categorie] || p.fiche.categorie) : ''}</div>` : p.fiche?.categorie ? `<div class="p-titre">${esc(CATEGORIES[p.fiche.categorie] || p.fiche.categorie)}</div>` : ''}
+    <div class="p-texte">${p.fiche?.texte ? mdEnHtml(p.fiche.texte) : p.explication ? `<p>${esc(p.explication)}</p><p class="note">Explication automatique, à confirmer ou remplacer.</p>` : '<p class="note">Pas encore de raison.</p>'}</div>
+    <p class="actions"><button class="bouton petit secondaire" data-edit="${i}">${p.fiche?.texte ? 'Modifier' : 'Ajouter une raison'}</button></p>
   </li>`).join('')}</ul>`;
+}
+
+const MOIS_LONG = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+const titreAuto = (cle, mois, pivot) => `${MOIS_LONG[+mois.slice(5, 7) - 1]} ${mois.slice(0, 4)} : ${(ENERGIES[cle]?.nom || cle).toLowerCase()}${pivot ? ', ' + pivot.type.toLowerCase() : ''}`;
+
+// Fenêtre d'édition d'une raison (fiche du fichier d'explications). nouveau = événement ajouté à la main.
+function editerFiche({ cle = 'maison', mois = '', fiche = null, pivot = null, nouveau = false }) {
+  const dlg = $('#dlg');
+  const st = fiche?.statut || (pivot ? 'piste' : 'piste');
+  dlg.innerHTML = `<form method="dialog" class="form" id="fFiche">
+    <h2>${nouveau ? 'Ajouter un événement' : fiche ? 'Modifier la raison' : 'Ajouter une raison'}</h2>
+    ${nouveau ? `<label>Mois <input type="month" name="mois" required value="${esc(mois)}"></label>
+      <label>Énergie <select name="cle">${Object.entries(ENERGIES).map(([k, v]) => `<option value="${k}" ${k === cle ? 'selected' : ''}>${v.nom}</option>`).join('')}</select></label>`
+      : `<p class="note">${esc(ENERGIES[cle]?.nom || cle)}, ${esc(moisFR(mois))}${pivot ? ' · ' + esc(pivot.type) : ''}</p>`}
+    <label>Titre <input name="titre" required maxlength="120" value="${esc(fiche?.titre || (nouveau ? '' : titreAuto(cle, mois, pivot)))}"></label>
+    <label>Statut <select name="statut">${Object.entries(STATUTS).map(([k, v]) => `<option value="${k}" ${k === st ? 'selected' : ''}>${v.libelle}</option>`).join('')}</select></label>
+    <label>Catégorie <select name="categorie">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}" ${k === (fiche?.categorie || 'autre') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>Raison <textarea name="texte" rows="5" placeholder="ex. vacances du 2 au 16, nouveau congélateur…">${esc(fiche?.texte || '')}</textarea></label>
+    <p class="actions">
+      <button class="bouton" value="ok">Enregistrer</button>
+      ${fiche && !fiche.manuel && fiche.texte ? '<button class="bouton secondaire" value="retirer" formnovalidate>Retirer la raison</button>' : ''}
+      ${fiche?.manuel ? '<button class="bouton secondaire danger" value="supprimer" formnovalidate>Supprimer l’événement</button>' : ''}
+      <button class="bouton secondaire" value="annuler" formnovalidate>Annuler</button>
+    </p></form>`;
+  dlg.onclose = async () => {
+    const choix = dlg.returnValue, f = new FormData($('#fFiche'));
+    if (!choix || choix === 'annuler') return;
+    const md0 = etat.brut.explications;
+    let md, msg;
+    if (choix === 'supprimer') {
+      md = supprimerFiche(md0, fiche.id); msg = `Suppression de l'événement ${fiche.id}`;
+    } else {
+      const c = nouveau ? f.get('cle') : cle, m = nouveau ? f.get('mois') : mois;
+      if (!/^\d{4}-\d{2}$/.test(m)) return toast('Mois invalide.', true);
+      const id = `${c}-${m}`;
+      if (nouveau && etat.d.expl.fiches.some((x) => x.id === id)) return toast(`Une fiche ${id} existe déjà : modifiez-la depuis la liste.`, true);
+      const titre = String(f.get('titre') || '').replace(/\s+/g, ' ').trim() || titreAuto(c, m, pivot);
+      const retirer = choix === 'retirer';
+      md = ecrireFiche(md0, { id, titre, statut: retirer ? 'a-chercher' : f.get('statut'), categorie: f.get('categorie'), texte: retirer ? '' : String(f.get('texte') || ''), manuel: nouveau || !!fiche?.manuel });
+      msg = `${retirer ? 'Raison retirée' : nouveau ? 'Événement ajouté' : 'Raison mise à jour'} : ${id}`;
+    }
+    await enregistrer('explications', md, msg, () => { etat.brut.explications = md; });
+  };
+  dlg.showModal();
 }
 
 function vueTendances() {
@@ -282,9 +400,11 @@ function vueTendances() {
     </div>
     ${e ? carte(`${ENERGIES[e].nom} : relevés et normale du mois`, zone('gPivot', 300) + '<p class="note">Trait plein : par 30 jours. Tirets : médiane du même mois les autres années. Points : points de bascule détectés.</p>') : ''}
     ${aide('aide-point-de-bascule')}
-    ${carte(`Points de bascule (${liste.length})`, listePivots(liste) + aide('aide-statuts'))}
+    <p class="actions"><button class="bouton" id="ajoutEvt">Ajouter un événement</button></p>
+    ${carte(`Points de bascule et événements (${liste.length})`, listePivots(liste) + aide('aide-statuts'))}
     ${fond.length ? carte('Tendances de fond', fond.map((f) => `<div class="pivot"><div class="p-tete"><strong>${esc(f.titre.replace(/^tendance-/, '').replace(/-/g, ' '))}</strong> ${statutBadge(f.statut)}</div>${mdEnHtml(f.texte)}</div>`).join('')) : ''}`;
   $('#fEnergie').onchange = (ev) => { etat.filtreEnergie = ev.target.value; rendre(); };
+  $('#ajoutEvt').onclick = () => editerFiche({ cle: e || 'maison', mois: etat.d.pers.at(-1).mois, nouveau: true });
   main.querySelector('.filtres .bascule').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreStatut = b.dataset.s; rendre(); } };
   if (e) {
     const tous = etat.d.pers;
@@ -297,6 +417,197 @@ function vueTendances() {
       { nom: 'Point de bascule', couleur: getComputedStyle(document.documentElement).getPropertyValue('--s-8').trim(), data: marques, points: 6, ligne: false }] });
   }
 }
+
+// ---------- Saisie ----------
+const SOURCES = { auto: 'Auto', photo: 'Photo', manuel: 'Manuel' };
+const lireNombre = (v) => { const t = String(v ?? '').trim().replace(/\s/g, '').replace(',', '.'); if (!t) return null; const x = +t; return Number.isFinite(x) ? x : NaN; };
+const moisAvant = (date) => { const y = +date.slice(0, 4), m = +date.slice(5, 7); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+const CHAMPS_SAISIE = [
+  ['gaz_m3', 'Index gaz (m³)', 'index'], ['eau_m3', 'Index eau (m³)', 'index'],
+  ['elec_jour', 'Index jour (kWh)', 'ancien'], ['elec_nuit', 'Index nuit (kWh)', 'ancien'],
+  ['import_hp', 'Import heures pleines (kWh)', 'numerique'], ['import_hc', 'Import heures creuses (kWh)', 'numerique'],
+  ['export_hp', 'Export heures pleines (kWh)', 'numerique'], ['export_hc', 'Export heures creuses (kWh)', 'numerique'],
+  ['solaire_toit', 'Solaire toit (kWh, sur la période)', 'periode'], ['solaire_arriere', 'Solaire arrière (kWh, sur la période)', 'periode'],
+  ['voiture', 'Voiture (kWh, sur la période)', 'periode']
+];
+const lireSources = (t) => Object.fromEntries(String(t || '').split(';').filter(Boolean).map((x) => x.split(':')));
+
+function vueSaisie() {
+  const k = K(), brut = etat.brut, rows = brut.releves.slice().sort((x, y) => (x.date < y.date ? -1 : 1));
+  const corr = etat.saisieMode === 'corriger';
+  if (!etat.form || etat.formMode !== etat.saisieMode + (corr ? etat.saisieDate : '')) {
+    if (corr) {
+      etat.saisieDate ||= rows.at(-1).date;
+      const r = rows.find((x) => x.date === etat.saisieDate) || rows.at(-1);
+      etat.form = Object.fromEntries(['date', ...CHAMPS_SAISIE.map((c) => c[0]), 'remarque'].map((c) => [c, String(r[c] ?? '').replace('.', ',')]));
+      etat.src = lireSources(r.sources);
+    } else {
+      const b = brut.brouillon;
+      etat.form = b?.form ? { ...b.form } : { date: new Date().toISOString().slice(0, 10) };
+      etat.src = b?.src ? { ...b.src } : {};
+    }
+    etat.formMode = etat.saisieMode + (corr ? etat.saisieDate : '');
+  }
+  const F = etat.form;
+  const date = F.date || '';
+  const numerique = date >= k.compteur_depuis, ancien = date <= k.compteur_depuis;
+  const visibles = CHAMPS_SAISIE.filter(([, , t]) => (t === 'ancien' ? ancien : t === 'numerique' ? numerique : true));
+  const champ = ([c, lib]) => `<div class="champ"><label for="s-${c}">${lib}</label><div class="ligne-champ">
+      <input id="s-${c}" data-c="${c}" inputmode="decimal" autocomplete="off" value="${esc(F[c] ?? '')}">
+      <select data-src="${c}" aria-label="Source de ${lib}">${Object.entries(SOURCES).map(([sk, sl]) => `<option value="${sk}" ${(etat.src[c] || 'manuel') === sk ? 'selected' : ''}>${sl}</option>`).join('')}</select></div></div>`;
+  const anneesCouts = brut.couts.slice().sort((x, y) => +y.annee - +x.annee);
+  main.innerHTML = `
+    <h1>Saisie</h1>
+    <div class="bascule" role="group" aria-label="Mode" id="sMode"><button data-m="nouveau" aria-pressed="${!corr}">Nouveau relevé</button><button data-m="corriger" aria-pressed="${corr}">Corriger un relevé</button></div>
+    ${!brut.ecrivable ? `<p class="bandeau-int">${brut.demo ? 'Démo' : 'Dossier local'} : rien n'est enregistré dans le dépôt.</p>` : ''}
+    ${carte(corr ? 'Corriger un relevé' : 'Nouveau relevé', `
+      ${corr ? `<label class="champ">Relevé à corriger <select id="sDate">${rows.slice().reverse().map((r) => `<option value="${r.date}" ${r.date === etat.saisieDate ? 'selected' : ''}>${dateFR(r.date)}</option>`).join('')}</select></label>`
+        : `<ol class="etapes">
+          <li><strong>Automatique</strong> : arrivera avec la collecte des modules (phase D). <button class="bouton petit secondaire" disabled>Récupérer</button></li>
+          <li><strong>Photo</strong> : la lecture automatique d'une photo n'est pas encore disponible ; pour un index lu sur une photo, choisissez la source « Photo ».</li>
+          <li><strong>Manuel</strong> : le reste, à la main. Tout champ reste modifiable.</li></ol>
+          ${brut.brouillon?.form ? `<p class="note">Brouillon repris (enregistré le ${esc(brut.brouillon.maj || '')}).</p>` : ''}`}
+      <div class="grille-saisie">
+        <div class="champ"><label for="s-date">Date du relevé</label><input id="s-date" data-c="date" type="date" value="${esc(date)}"></div>
+        ${visibles.map(champ).join('')}
+        <div class="champ large"><label for="s-remarque">Remarque</label><input id="s-remarque" data-c="remarque" value="${esc(F.remarque || '')}" placeholder="ex. vacances du 2 au 16"></div>
+      </div>
+      <div id="apercu"></div>
+      <p class="actions">${corr ? '<button class="bouton" id="sCorriger">Enregistrer la correction</button>'
+        : '<button class="bouton" id="sValider">Valider le relevé</button> <button class="bouton secondaire" id="sBrouillon">Garder en brouillon</button>'}</p>`)}
+    ${carte('Coûts annuels', `<p class="note">Factures annuelles en € TTC, saisies à la main.</p>
+      <div class="defile"><table class="couts"><thead><tr><th>Année</th><th>Gaz €</th><th>Électricité €</th><th>Eau €</th><th>Remarque</th></tr></thead><tbody>
+      ${anneesCouts.map((c, i) => `<tr data-i="${i}"><td><input data-k="annee" inputmode="numeric" value="${esc(c.annee)}" size="5"></td><td><input data-k="gaz_eur" inputmode="decimal" value="${esc(c.gaz_eur || '')}" size="7"></td><td><input data-k="elec_eur" inputmode="decimal" value="${esc(c.elec_eur || '')}" size="7"></td><td><input data-k="eau_eur" inputmode="decimal" value="${esc(c.eau_eur || '')}" size="7"></td><td><input data-k="remarque" value="${esc(c.remarque || '')}"></td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="actions"><button class="bouton secondaire" id="cAjout">Ajouter une année</button> <button class="bouton" id="cEnreg">Enregistrer les coûts</button></p>`)}`;
+
+  $('#sMode').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.saisieMode = b.dataset.m; rendre(); } };
+  if (corr) $('#sDate').onchange = (e) => { etat.saisieDate = e.target.value; rendre(); };
+  main.querySelectorAll('[data-c]').forEach((el) => el.addEventListener('input', () => {
+    const c = el.dataset.c; F[c] = el.value;
+    if (c !== 'date' && c !== 'remarque') { etat.src[c] ||= 'manuel'; }
+    if (c === 'date' && ((el.value >= k.compteur_depuis) !== numerique || (el.value <= k.compteur_depuis) !== ancien)) return rendre();
+    apercu();
+  }));
+  main.querySelectorAll('[data-src]').forEach((el) => el.addEventListener('change', () => { etat.src[el.dataset.src] = el.value; apercu(); }));
+
+  // Ligne de releves.csv issue du formulaire. base = relevé précédent.
+  function ligne() {
+    const avant = rows.filter((r) => r.date < F.date && (!corr || r.date !== etat.saisieDate));
+    const base = C.normaliserReleves(avant).at(-1);
+    const n = Object.fromEntries(CHAMPS_SAISIE.map(([c]) => [c, lireNombre(F[c])]));
+    let jour = n.elec_jour, nuit = n.elec_nuit;
+    if (numerique && !ancien && base) {
+      if (n.import_hp != null && n.export_hp != null) jour = +(base.elec_jour + n.import_hp - n.export_hp).toFixed(2);
+      if (n.import_hc != null && n.export_hc != null) nuit = +(base.elec_nuit + n.import_hc - n.export_hc).toFixed(2);
+    }
+    const src = Object.entries(etat.src).filter(([c, v]) => v !== 'manuel' && F[c] !== '' && F[c] != null && visibles.some((x) => x[0] === c)).map(([c, v]) => `${c}:${v}`).join(';');
+    const types = new Set(visibles.filter(([c]) => F[c]).map(([c]) => etat.src[c] || 'manuel'));
+    const r = { date: F.date, mois_ref: F.date ? moisAvant(F.date) : '', source: types.size === 1 ? [...types][0] : types.size ? 'mixte' : 'manuel', remarque: (F.remarque || '').trim(), sources: src };
+    for (const [c] of CHAMPS_SAISIE) r[c] = n[c] == null || Number.isNaN(n[c]) ? '' : String(n[c]);
+    if (jour != null) r.elec_jour = String(jour);
+    if (nuit != null) r.elec_nuit = String(nuit);
+    if (!numerique) for (const c of ['import_hp', 'import_hc', 'export_hp', 'export_hc']) r[c] = '';
+    return { r, base, n };
+  }
+
+  function controles() {
+    const { r, base, n } = ligne();
+    const al = [];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(F.date || '')) al.push(['bloquant', 'Date manquante.']);
+    if (!corr && rows.some((x) => x.date === F.date)) al.push(['bloquant', 'Un relevé existe déjà à cette date : utilisez « Corriger un relevé ».']);
+    if (corr && F.date !== etat.saisieDate && rows.some((x) => x.date === F.date)) al.push(['bloquant', 'Un autre relevé existe déjà à cette date.']);
+    for (const [c, lib] of CHAMPS_SAISIE) if (Number.isNaN(n[c])) al.push(['bloquant', `${lib} : nombre invalide.`]);
+    const jours = base && F.date ? Math.round((new Date(F.date) - new Date(base.date)) / 864e5) : null;
+    if (base && jours != null && jours > 0 && (jours < k.jours_min || jours > k.jours_max)) al.push(['info', `Période de ${jours} jours : ce relevé sera exclu des pics et creux.`]);
+    if (base && n.gaz_m3 != null && n.gaz_m3 < base.gaz_m3) al.push(['attention', 'L’index gaz recule par rapport au relevé précédent.']);
+    if (base && n.eau_m3 != null && n.eau_m3 < base.eau_m3) al.push(['attention', 'L’index eau recule par rapport au relevé précédent.']);
+    if (Object.entries(etat.src).some(([c, v]) => v === 'photo' && F[c])) al.push(['info', 'Des valeurs viennent d’une photo : vérifiez-les avant de valider.']);
+    return { r, base, jours, al };
+  }
+
+  function apercu() {
+    const { r, base, jours, al } = controles();
+    let html = '';
+    if (base) {
+      const d = (c) => (C.num(r[c]) != null && base[c] != null ? C.num(r[c]) - base[c] : null);
+      const res = d('elec_jour') != null && d('elec_nuit') != null ? d('elec_jour') + d('elec_nuit') : null;
+      const sol = C.num(r.solaire_toit) == null && C.num(r.solaire_arriere) == null ? null : (C.num(r.solaire_toit) || 0) + (C.num(r.solaire_arriere) || 0);
+      const mai = res == null ? null : res - (C.num(r.voiture) || 0) + (sol || 0);
+      html = `<div class="apercu"><div><span>Jours depuis le ${dateFR(base.date)}</span><strong>${jours ?? '–'}</strong></div>
+        <div><span>Index jour</span><strong>${f2(C.num(r.elec_jour))}</strong></div><div><span>Index nuit</span><strong>${f2(C.num(r.elec_nuit))}</strong></div>
+        <div><span>Gaz consommé</span><strong>${f1(d('gaz_m3'))} m³</strong></div><div><span>Eau consommée</span><strong>${f1(d('eau_m3'))} m³</strong></div>
+        <div><span>Conso maison</span><strong>${f0(mai)} kWh${mai != null && jours > 0 ? ` <small>(${f0((mai / jours) * 30)} / 30 j)</small>` : ''}</strong></div></div>`;
+    }
+    html += al.map(([t, m]) => `<p class="alerte-saisie ${t}"><span aria-hidden="true">${t === 'info' ? 'i' : '!'}</span> ${esc(m)}</p>`).join('');
+    $('#apercu').innerHTML = html;
+    return al;
+  }
+  apercu();
+
+  const colonnes = () => { const h = brut.entetesReleves.slice(); if (!h.includes('sources')) h.push('sources'); return h; };
+  // Recalcule les index jour/nuit des relevés numériques qui suivent (ils dépendent du précédent).
+  const rechainer = (liste) => {
+    liste.sort((x, y) => (x.date < y.date ? -1 : 1));
+    for (let i = 1; i < liste.length; i++) {
+      const r = liste[i], p = liste[i - 1];
+      if (r.date <= k.compteur_depuis || C.num(r.import_hp) == null) continue;
+      r.elec_jour = String(+(C.num(p.elec_jour) + C.num(r.import_hp) - (C.num(r.export_hp) || 0)).toFixed(2));
+      r.elec_nuit = String(+(C.num(p.elec_nuit) + (C.num(r.import_hc) || 0) - (C.num(r.export_hc) || 0)).toFixed(2));
+    }
+    return liste;
+  };
+  const sauverReleves = async (liste, msg) => {
+    const cols = colonnes();
+    const texte = toCSV(liste, cols);
+    return enregistrer('releves', texte, msg, () => { brut.releves = liste; brut.entetesReleves = cols; });
+  };
+
+  if (corr) $('#sCorriger').onclick = async () => {
+    const al = apercu(); if (al.some((a) => a[0] === 'bloquant')) return toast('Corrigez les erreurs avant d’enregistrer.', true);
+    const { r } = ligne();
+    const liste = rechainer(rows.filter((x) => x.date !== etat.saisieDate).concat([{ ...rows.find((x) => x.date === etat.saisieDate), ...r }]));
+    if (await sauverReleves(liste, `Correction du relevé du ${etat.saisieDate}`)) { etat.saisieDate = r.date; etat.form = null; }
+  };
+  else {
+    $('#sValider').onclick = async () => {
+      const al = apercu(); if (al.some((a) => a[0] === 'bloquant')) return toast('Corrigez les erreurs avant de valider.', true);
+      const { r } = ligne();
+      if (!(await sauverReleves(rechainer(rows.concat([r])), `Relevé du ${r.date}`))) return;
+      if (brut.brouillon) await enregistrer('brouillon', 'null\n', 'Brouillon vidé après validation', () => { brut.brouillon = null; });
+      etat.form = null; rendre();
+    };
+    $('#sBrouillon').onclick = async () => {
+      const b = { form: { ...F }, src: { ...etat.src }, maj: new Date().toLocaleString('fr-BE') };
+      await enregistrer('brouillon', JSON.stringify(b, null, 2) + '\n', 'Brouillon de relevé', () => { brut.brouillon = b; });
+    };
+  }
+
+  const lireCouts = () => [...main.querySelectorAll('table.couts tbody tr')].map((tr) => Object.fromEntries([...tr.querySelectorAll('input')].map((i) => [i.dataset.k, i.value.trim().replace(',', '.')])));
+  $('#cAjout').onclick = () => {
+    const tb = main.querySelector('table.couts tbody');
+    const an = Math.max(new Date().getFullYear() - 1, ...brut.couts.map((c) => +c.annee + 1).filter(Number.isFinite));
+    tb.insertAdjacentHTML('afterbegin', `<tr><td><input data-k="annee" inputmode="numeric" value="${an}" size="5"></td><td><input data-k="gaz_eur" inputmode="decimal" size="7"></td><td><input data-k="elec_eur" inputmode="decimal" size="7"></td><td><input data-k="eau_eur" inputmode="decimal" size="7"></td><td><input data-k="remarque"></td></tr>`);
+    tb.querySelector('input[data-k="gaz_eur"]').focus();
+  };
+  $('#cEnreg').onclick = async () => {
+    const liste = lireCouts().filter((c) => /^\d{4}$/.test(c.annee));
+    if (new Set(liste.map((c) => c.annee)).size !== liste.length) return toast('Deux lignes pour la même année.', true);
+    if (liste.some((c) => ['gaz_eur', 'elec_eur', 'eau_eur'].some((x) => c[x] && !Number.isFinite(+c[x])))) return toast('Un montant n’est pas un nombre.', true);
+    liste.sort((x, y) => +x.annee - +y.annee);
+    const texte = toCSV(liste, ['annee', 'gaz_eur', 'elec_eur', 'eau_eur', 'remarque']);
+    await enregistrer('couts', texte, 'Coûts annuels', () => { brut.couts = liste; });
+  };
+}
+
+const CONST_CHAMPS = [
+  ['kwh_m3', 'Gaz : kWh par m³', 'n', 'Pouvoir calorifique de la facture (11,27).'],
+  ['base_dj', 'Base des degrés-jours (°C)', 'n', 'Standard belge : 16,5 °C.'],
+  ['jours_min', 'Relevé le plus court pour les pics et creux (jours)', 'n', 'En dessous, le relevé est exclu des pics et creux.'],
+  ['jours_max', 'Relevé le plus long pour les pics et creux (jours)', 'n', 'Au-dessus, le relevé est exclu.'],
+  ['arriere_depuis', 'Panneaux arrière comptés depuis', 'month', 'Mise en service.'],
+  ['compteur_depuis', 'Compteur numérique depuis le', 'date', 'Après cette date : import/export HP et HC, index jour/nuit recalculés.']
+];
 
 function vueReglages() {
   const c = etat.cfg;
@@ -314,14 +625,30 @@ function vueReglages() {
         <ol>
           <li>Ouvrir <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub › Fine-grained token</a>.</li>
           <li>Repository access : <em>Only select repositories</em> › <code>${esc(c.repo)}</code>.</li>
-          <li>Permissions › Repository › <em>Contents</em> : <strong>Read-only</strong> (la saisie de relevés, plus tard, demandera Read and write).</li>
+          <li>Permissions › Repository › <em>Contents</em> : <strong>Read and write</strong> (lecture seule suffit pour consulter, mais pas pour saisir ou modifier les raisons).</li>
           <li>Copier le jeton ici. Il reste dans ce navigateur (stockage local) et n'est envoyé qu'à api.github.com.</li>
         </ol>
       </details>`)}
-    ${carte('Constantes', `<form id="fConst" class="form"><label>Conversion du gaz (kWh/m³) <input name="kwhParM3" type="number" step="0.01" value="${c.kwhParM3}"></label><p class="actions"><button class="bouton" type="submit">Appliquer</button></p></form>`)}
+    ${etat.brut ? carte('Constantes', `<form id="fConst" class="form">
+      ${CONST_CHAMPS.map(([cle, lib, type, aideTxt]) => `<label>${lib} <input name="${cle}" ${type === 'n' ? 'inputmode="decimal"' : `type="${type}"`} value="${esc(type === 'n' ? String(K()[cle]).replace('.', ',') : K()[cle])}" required><small>${aideTxt}</small></label>`).join('')}
+      <p class="actions"><button class="bouton" type="submit">Enregistrer et recalculer</button> <button class="bouton secondaire" type="button" id="constDefaut">Valeurs par défaut</button></p></form>`) : ''}
+    ${carte('Export Numbers', '<p class="note">À venir (phase D bis) : un fichier Numbers complété avec toutes les données, au format du fichier d’origine.</p><p class="actions"><button class="bouton secondaire" disabled>Exporter en Numbers</button></p>')}
     ${etat.d?.expl ? carte('Aide', Object.entries(etat.d.expl.aides).map(([k, t]) => `<h3>${esc(k.replace(/^aide-/, '').replace(/-/g, ' '))}</h3>${mdEnHtml(t)}`).join('')) : ''}`;
   $('#fCfg').onsubmit = (ev) => { ev.preventDefault(); const f = new FormData(ev.target); Object.assign(etat.cfg, Object.fromEntries(['owner', 'repo', 'branch', 'token'].map((k) => [k, String(f.get(k)).trim()])), { mode: '' }); ecrireConfig(etat.cfg); location.hash = 'accueil'; demarrer(); };
-  $('#fConst').onsubmit = (ev) => { ev.preventDefault(); etat.cfg.kwhParM3 = +new FormData(ev.target).get('kwhParM3') || 11.27; ecrireConfig(etat.cfg); demarrer(); };
+  if (etat.brut) {
+    const sauver = (obj) => enregistrer('constantes', JSON.stringify(obj, null, 2) + '\n', 'Constantes', () => { etat.brut.constantes = obj; });
+    $('#fConst').onsubmit = (ev) => {
+      ev.preventDefault();
+      const f = new FormData(ev.target), obj = {};
+      for (const [cle, lib, type] of CONST_CHAMPS) {
+        const v = String(f.get(cle)).trim();
+        if (type === 'n') { const x = lireNombre(v); if (x == null || Number.isNaN(x)) return toast(`${lib} : nombre invalide.`, true); obj[cle] = x; } else obj[cle] = v;
+      }
+      if (obj.jours_min >= obj.jours_max) return toast('La borne basse doit être plus petite que la borne haute.', true);
+      sauver(obj);
+    };
+    $('#constDefaut').onclick = () => sauver({ ...CONSTANTES });
+  }
   $('#demo').onclick = () => { etat.cfg.mode = 'demo'; ecrireConfig(etat.cfg); location.hash = 'accueil'; demarrer(); };
   $('#oublier').onclick = () => { effacerConfig(); etat.cfg = lireConfig(); etat.d = null; location.hash = 'accueil'; rendre(); };
 }
