@@ -94,9 +94,18 @@ function toast(t, erreur = false) {
 
 // ---------- Navigation ----------
 const VUES = { accueil: vueAccueil, electricite: vueElec, gaz: vueGaz, eau: vueEau, annees: vueAnnees, tendances: vueTendances, saisie: vueSaisie, reglages: vueReglages };
-function vueCourante() { const v = location.hash.slice(1); return VUES[v] ? v : 'accueil'; }
+// Adresse : #vue ou #vue/energie/AAAA-MM (lien direct vers un relevé d'un graphique).
+function vueCourante() {
+  const [v, cle, mois] = decodeURIComponent(location.hash.slice(1)).split('/');
+  if (cle) { etat.cible = { cle, mois }; history.replaceState(null, '', '#' + v); }
+  return VUES[v] ? v : 'accueil';
+}
+const ELEC = ['maison', 'solaire', 'voiture', 'reseau'];
+const lienGraphe = (cle, mois) => (ELEC.includes(cle) ? `#electricite/${cle}/${mois}` : `#${cle}/${cle}/${mois}`);
 window.addEventListener('hashchange', rendre);
 main.addEventListener('click', (e) => {
+  const st = e.target.closest('[data-statut]');
+  if (st) { etat.filtreStatut = st.dataset.statut; etat.filtreEnergie = ''; }
   const b = e.target.closest('[data-edit]'); if (!b) return;
   const p = listePivots.courante?.[+b.dataset.edit]; if (p) editerFiche({ cle: p.cle, mois: p.mois, fiche: p.fiche, pivot: p.evenement ? null : p });
 });
@@ -164,10 +173,10 @@ function vueAccueil() {
     const cls = Math.abs(p) < 10 ? 'neutre' : (p < 0) !== inverse ? 'bon' : 'mauvais';
     return { cls, txt: `<div class="t-mois">${moisFR(der0.mois)} : ${p > 0 ? '+' : p < 0 ? '−' : ''}${nf(0).format(Math.abs(Math.round(p)))} % vs ${moisFR(memeMois.mois)}</div>` };
   };
-  const tuile = (cle, nom, unite, val, prec, dec = 0, sub = '', inverse = false) => { const t = tendance(cle, inverse); return `<div class="tuile ${t.cls}" style="--c:${couleur(cle)}">
+  const tuile = (cle, nom, unite, val, prec, dec = 0, sub = '', inverse = false) => { const t = tendance(cle, inverse); return `<a class="tuile ${t.cls}" href="${lienGraphe(cle, der0.mois)}" style="--c:${couleur(cle)}" title="Voir ${moisFR(der0.mois)} sur le graphique">
       <div class="t-nom"><span class="pastille"></span>${nom}</div>
       <div class="t-val">${dec ? f1(val) : f0(val)} <small>${unite}</small></div>
-      <div class="t-cmp">${delta(val, prec, inverse)} vs ${dec ? f1(prec) : f0(prec)} ${unite} en ${y.annee - 1}</div>${sub}${t.txt}</div>`; };
+      <div class="t-cmp">${delta(val, prec, inverse)} vs ${dec ? f1(prec) : f0(prec)} ${unite} en ${y.annee - 1}</div>${sub}${t.txt}</a>`; };
   const c = y.champs;
   const der = pers.slice(-6).reverse();
   const aChercher = etat.d.pivots.filter((p) => p.statutCle === 'a-chercher').length;
@@ -184,7 +193,7 @@ function vueAccueil() {
     </div>
     <p class="legende-tuiles"><span class="lt bon"></span> mois en mieux <span class="lt neutre"></span> stable (±10 %) <span class="lt mauvais"></span> mois en moins bien · fond : dernier relevé par 30 jours comparé au même mois l'an dernier (pour le solaire, une hausse est en mieux)</p>
     ${aide('aide-conso-maison')}
-    ${aChercher ? `<p class="rappel"><a href="#tendances">${aChercher} point${aChercher > 1 ? 's' : ''} de bascule à expliquer</a></p>` : ''}
+    ${aChercher ? `<p class="rappel"><a href="#tendances" data-statut="a-chercher">${aChercher} point${aChercher > 1 ? 's' : ''} de bascule à expliquer</a></p>` : ''}
     ${carte('Derniers relevés', `<div class="defile"><table><thead><tr><th>Période</th><th>Jours</th><th>Maison</th><th>Voiture</th><th>Solaire</th><th>Réseau</th><th>Gaz m³</th><th>Eau m³</th></tr></thead><tbody>
       ${der.map((p) => `<tr><td>${dateFR(p.debut)} → ${dateFR(p.date)}</td><td class="n">${p.jours}</td><td class="n">${f0(p.maison)}</td><td class="n">${f0(p.voiture)}</td><td class="n">${f0(p.solaire)}</td><td class="n">${f0(p.reseau)}</td><td class="n">${f0(p.gaz)}</td><td class="n">${f1(p.eau)}</td></tr>`).join('')}
     </tbody></table></div><p class="note">Valeurs du relevé (kWh sauf indication).</p>`)}
@@ -193,6 +202,9 @@ function vueAccueil() {
 }
 
 function vueElec() {
+  const cible = etat.cible && ELEC.includes(etat.cible.cle) ? etat.cible : null;
+  if (cible) etat.elecCle = cible.cle;
+  etat.cible = null;
   const P = persFiltrees();
   const par30 = etat.elecMode === 'par30';
   const val = (p, c) => (par30 ? C.par30(p, c) : p[c]);
@@ -212,7 +224,7 @@ function vueElec() {
   graphique($('#gElec'), { labels: P.map(libPer), unite: par30 ? 'kWh / 30 j' : 'kWh', series: cles.map((k) => ({ cle: k, nom: ENERGIES[k].nom, data: P.map((p) => val(p, k)) })) });
   grapheAnnees('gElecAnnees', 'maison', 'kWh / 30 j');
   $('#puces').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.elecCle = b.dataset.k; rendre(); } };
-  barresReleves('gElecBarres', P, etat.elecCle, etat.elecCle, 'kWh');
+  barresReleves('gElecBarres', P, etat.elecCle, etat.elecCle, 'kWh', 0, cible?.mois);
   if (num.length) graphique($('#gHPHC'), { type: 'bar', empile: true, labels: num.map(libPer), unite: 'kWh', series: [
     { nom: 'Import HP', couleur: couleur('reseau'), data: num.map((p) => p.import_hp) },
     { nom: 'Import HC', couleur: couleur('maison'), data: num.map((p) => p.import_hc) }] });
@@ -243,7 +255,10 @@ function grapheAnnees(id, champ, unite, conv = (x) => x) {
 
 // Une barre par relevé (par 30 jours). Repère : même mois N−1. Point rouge : fiche ou point de bascule.
 // Toucher une barre affiche le détail (jours réels, alerte hors bornes) et la fiche, modifiable.
-function barresReleves(id, P, champ, cle, unite, dec = 0) {
+const ciblePour = (cle) => { const c = etat.cible; etat.cible = null; return c && c.cle === cle ? c.mois : null; };
+function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null) {
+  // Un mois demandé hors de la période choisie : on affiche tout l'historique.
+  const P = moisCible && !P0.some((p) => p.mois === moisCible) ? etat.d.pers : P0;
   const tous = etat.d.pers;
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   const v = P.map((p) => C.par30(p, champ));
@@ -269,7 +284,9 @@ function barresReleves(id, P, champ, cle, unite, dec = 0) {
     { cle, nom: ENERGIES[cle].nom, data: v },
     { nom: 'Même mois N−1', couleur: css('--ink'), data: nm1, repere: 'line', taille: 10 },
     { nom: 'Fiche ou point de bascule', couleur: css('--s-8'), data: P.map((p, i) => (ficheDe(p) || pivotDe(p) ? v[i] : null)), repere: 'circle', taille: 5 }] });
-  if (P.length) detail(P.length - 1);
+  const iCible = moisCible ? P.map((p) => p.mois).lastIndexOf(moisCible) : -1;
+  if (P.length) detail(iCible >= 0 ? iCible : P.length - 1);
+  if (iCible >= 0) requestAnimationFrame(() => $('#' + id).closest('.carte').scrollIntoView({ block: 'start' }));
 }
 
 function vueGaz() {
@@ -282,7 +299,7 @@ function vueGaz() {
     ${carte('Même mois, années précédentes', zone('gGazAnnees', 280))}
     ${carte('Degrés-jours (bientôt)', `<p class="note">La comparaison au froid de chaque période (degrés-jours, base 16,5 °C, Namur) arrive avec la collecte météo de la phase D : kWh de gaz par degré-jour, consommation corrigée du climat.</p>${aide('aide-degres-jours')}`)}`;
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.gazUnite = b.dataset.u; rendre(); } };
-  barresReleves('gGaz', P, champ, 'gaz', u);
+  barresReleves('gGaz', P, champ, 'gaz', u, 0, ciblePour('gaz'));
   grapheAnnees('gGazAnnees', champ, u + ' / 30 j');
 }
 
@@ -292,7 +309,7 @@ function vueEau() {
     <h1>Eau</h1>
     ${carte('Consommation par 30 jours', zone('gEau') + '<div id="gEau-detail"></div><p class="note">Chaque barre : le relevé ramené à 30 jours. Touchez une barre pour le détail et la raison.</p>' + tableau(['Mois', 'Jours', 'm³', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f1(p.eau), f1(C.par30(p, 'eau'))])))}
     ${carte('Même mois, années précédentes', zone('gEauAnnees', 280))}`;
-  barresReleves('gEau', P, 'eau', 'eau', 'm³', 1);
+  barresReleves('gEau', P, 'eau', 'eau', 'm³', 1, ciblePour('eau'));
   grapheAnnees('gEauAnnees', 'eau', 'm³ / 30 j');
 }
 
@@ -347,7 +364,7 @@ function listePivots(liste) {
     ${p.valeur != null ? `<div class="p-chiffres">${f0(p.valeur)} ${p.unite} par 30 jours contre ${f0(p.reference)} d'habitude${p.ecart_pct != null ? ` (${p.ecart_pct > 0 ? '+' : '−'}${Math.abs(p.ecart_pct)} %)` : ''}</div>` : ''}
     ${p.fiche?.titre && p.evenement ? `<div class="p-titre">${esc(p.fiche.titre)}${p.fiche.categorie ? ' · ' + esc(CATEGORIES[p.fiche.categorie] || p.fiche.categorie) : ''}</div>` : p.fiche?.categorie ? `<div class="p-titre">${esc(CATEGORIES[p.fiche.categorie] || p.fiche.categorie)}</div>` : ''}
     <div class="p-texte">${p.fiche?.texte ? mdEnHtml(p.fiche.texte) : p.explication ? `<p>${esc(p.explication)}</p><p class="note">Explication automatique, à confirmer ou remplacer.</p>` : '<p class="note">Pas encore de raison.</p>'}</div>
-    <p class="actions"><button class="bouton petit secondaire" data-edit="${i}">${p.fiche?.texte ? 'Modifier' : 'Ajouter une raison'}</button></p>
+    <p class="actions">${ENERGIES[p.cle] ? `<a class="bouton petit secondaire" href="${lienGraphe(p.cle, p.mois)}">Voir sur le graphique</a> ` : ''}<button class="bouton petit secondaire" data-edit="${i}">${p.fiche?.texte ? 'Modifier' : 'Ajouter une raison'}</button></p>
   </li>`).join('')}</ul>`;
 }
 
