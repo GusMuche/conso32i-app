@@ -10,7 +10,7 @@ function base(unite) {
     responsive: true, maintainAspectRatio: false, animation: false,
     interaction: { mode: 'index', intersect: false },
     plugins: {
-      legend: { position: 'top', align: 'start', labels: { color: ink2, boxWidth: 12, boxHeight: 12, usePointStyle: true, pointStyle: 'rectRounded', sort: (a, b) => a.datasetIndex - b.datasetIndex } },
+      legend: { position: 'top', align: 'start', labels: { color: ink2, boxWidth: 12, boxHeight: 12, usePointStyle: true, pointStyle: 'rectRounded', filter: (it, d) => !d.datasets[it.datasetIndex].moy, sort: (a, b) => a.datasetIndex - b.datasetIndex } },
       tooltip: { callbacks: { label: (c) => `${c.dataset.label} : ${c.parsed.y == null ? '–' : fmt.format(c.parsed.y)} ${unite}` } }
     },
     scales: {
@@ -34,6 +34,12 @@ export function graphique(canvas, { type = 'line', labels, series, unite, empile
       : { label: s.nom, data: s.data, borderColor: c, backgroundColor: c, borderWidth: 2, borderDash: s.tirets ? [5, 4] : [], cubicInterpolationMode: 'monotone', spanGaps: true,
           pointRadius: s.points || 0, pointHoverRadius: 5, pointBorderColor: surface, pointBorderWidth: 2, pointStyle: s.style || 'circle', showLine: s.ligne !== false };
   });
+  // Ligne de moyenne (tirets) de la période affichée, pour chaque série marquée moyenne.
+  for (const s of series.filter((x) => x.moyenne)) {
+    const v = s.data.filter((x) => x != null);
+    if (v.length) ds.push({ type: 'line', label: `Moyenne ${s.nom}`, moy: true, data: labels.map(() => v.reduce((a, b) => a + b, 0) / v.length),
+      borderColor: s.couleur || couleur(s.cle), borderWidth: 1.5, borderDash: [6, 4], pointRadius: 0, pointHoverRadius: 0, order: 0 });
+  }
   if (onClic) opts.onClick = (_, els) => { if (els.length) onClic(els[0].index); };
   const ch = new window.Chart(canvas, { type, data: { labels, datasets: ds }, options: opts });
   instances.set(canvas, ch);

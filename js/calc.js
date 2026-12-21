@@ -140,6 +140,36 @@ export function filtrer(pers, mois) {
   return pers.filter((p) => toDate(p.date) > lim);
 }
 
+// Regroupement des périodes par 3, 6 ou 12 mois (trimestre, semestre, année civile), selon le mois du relevé.
+export function regrouper(pers, pas) {
+  if (pas <= 1) return pers;
+  const g = new Map();
+  for (const p of pers) {
+    const y = p.mois.slice(0, 4), m = Math.floor((+p.mois.slice(5) - 1) / pas) * pas + 1;
+    const k = `${y}-${String(m).padStart(2, '0')}`;
+    const q = g.get(k);
+    if (!q) { g.set(k, { ...p, mois: k, pas, nb: 1 }); continue; }
+    for (const c of CHAMPS) q[c] = q[c] == null ? p[c] : p[c] == null ? q[c] : q[c] + p[c];
+    q.jours += p.jours; q.date = p.date; q.nb++;
+  }
+  return [...g.values()];
+}
+// Valeur ramenée à la durée du pas : 30 jours pour un mois, 3, 6 ou 12 mois sinon.
+export const parPas = (p, champ, pas = 1) => (p[champ] == null ? null : (p[champ] / p.jours) * (pas <= 1 ? 30 : (pas * 365.25) / 12));
+
+// 12 mois avant le dernier relevé, par champ : total et jours réellement couverts (pour les comparateurs).
+export function douzeMois(pers) {
+  if (!pers.length) return null;
+  const fin = pers[pers.length - 1].date, f = toDate(fin), deb = iso(new Date(Date.UTC(f.getUTCFullYear() - 1, f.getUTCMonth(), f.getUTCDate())));
+  const champs = {};
+  for (const c of CHAMPS) {
+    const avec = pers.filter((p) => p[c] != null);
+    const s = somme(avec, c, deb, fin);
+    champs[c] = { valeur: s.valeur, jours: s.jours };
+  }
+  return { debut: deb, fin, champs };
+}
+
 // Entrée de pivots.js : mêmes noms de colonnes que le tableur d'origine.
 export function lignesPivots(pers) {
   return pers.map((p) => ({
