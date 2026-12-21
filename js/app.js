@@ -28,10 +28,10 @@ const ENERGIES = {
 };
 const PIVOT_CLE = { 'Électricité maison': 'maison', 'Voiture': 'voiture', 'Solaire': 'solaire', 'Réseau net': 'reseau', 'Gaz': 'gaz', 'Eau': 'eau' };
 
-const etat = { cfg: lireConfig(), brut: null, d: null, periodeMois: +(localStorage.getItem('conso32i.periode') ?? 24), pas: +(localStorage.getItem('conso32i.pas') ?? 1), gazUnite: 'm3', elecMode: 'par30', filtreEnergie: 'maison', filtreStatut: '', bilan: 'conso', elecCle: 'maison', saisieMode: 'nouveau', saisieDate: '' };
+const etat = { cfg: lireConfig(), brut: null, d: null, periodeMois: +(localStorage.getItem('conso32i.periode') ?? 24), gazUnite: 'm3', elecMode: 'par30', filtreEnergie: 'maison', pas: +(localStorage.getItem('conso32i.pas') ?? 1), meteoVisible: localStorage.getItem('conso32i.meteo') !== '0', filtreStatut: '', bilan: 'conso', elecCle: 'maison', saisieMode: 'nouveau', saisieDate: '' };
 
 // Constantes modifiables dans Réglages (data/constantes.json du dépôt de données).
-export const CONSTANTES = { kwh_m3: 11.27, base_dj: 16.5, jours_min: 25, jours_max: 35, arriere_depuis: '2026-07', compteur_depuis: '2026-11-01' };
+export const CONSTANTES = { kwh_m3: 11.27, base_dj: 16.5, jours_min: 25, jours_max: 35, seuil_meteo: 20, arriere_depuis: '2026-07', compteur_depuis: '2026-11-01' };
 const K = () => ({ ...CONSTANTES, ...(etat.brut?.constantes || {}) });
 
 // ---------- Chargement ----------
@@ -52,11 +52,15 @@ function calculer() {
   const brut = etat.brut, k = K();
   const releves = C.normaliserReleves(brut.releves);
   const pers = C.periodes(releves, k.kwh_m3);
+  const meteo = C.ajouterMeteo(pers, C.indexMeteo(brut.meteo));
   const expl = lireExplications(brut.explications);
   const pivots = detecterPivots(C.lignesPivots(pers), { jmin: k.jours_min, jmax: k.jours_max, arriereDepuis: k.arriere_depuis }).map((p) => {
     const cle = PIVOT_CLE[p.serie];
     const fiche = expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
-    return { ...p, cle, fiche, statutCle: fiche?.statut || statutDe(p.statut) };
+    // Proposition météo (pics et creux seulement), à valider avant d'être écrite dans le fichier.
+    const per = meteo && /^(Pic|Creux)$/.test(p.type) ? pers.find((q) => q.date === p.date) : null;
+    const propMeteo = per ? C.raisonMeteo(per, cle, Math.sign(p.valeur - p.reference), k.seuil_meteo) : null;
+    return { ...p, cle, fiche, propMeteo, statutCle: fiche?.statut || statutDe(p.statut) };
   });
   // Événements ajoutés à la main ou fiches sans point détecté : affichés comme événements.
   const vus = new Set(pivots.map((p) => `${p.cle}-${p.mois}`));
@@ -65,7 +69,7 @@ function calculer() {
     return { evenement: true, cle, mois: `${a}-${m}`, serie: ENERGIES[cle]?.nom || cle, type: f.manuel ? 'Événement ajouté' : 'Fiche', debut: moisFR(`${a}-${m}`), fiche: f, statutCle: f.statut, date: `${a}-${m}-15` };
   });
   const tous = [...pivots, ...evenements].sort((x, y) => (x.mois < y.mois ? 1 : x.mois > y.mois ? -1 : 0));
-  etat.d = { ...brut, releves, pers, expl, pivots: tous, alertes: C.controler(releves), annees: C.parAnnee(pers) };
+  etat.d = { ...brut, releves, pers, meteo, expl, pivots: tous, alertes: C.controler(releves), annees: C.parAnnee(pers) };
 }
 
 // Enregistre un fichier dans le dépôt privé (un commit), puis recalcule.
@@ -106,6 +110,8 @@ window.addEventListener('hashchange', rendre);
 main.addEventListener('click', (e) => {
   const st = e.target.closest('[data-statut]');
   if (st) { etat.filtreStatut = st.dataset.statut; etat.filtreEnergie = ''; }
+  const pm = e.target.closest('[data-meteo]');
+  if (pm) { const p = listePivots.courante?.[+pm.dataset.meteo]; if (p) editerFiche({ cle: p.cle, mois: p.mois, fiche: p.fiche, pivot: p, propose: p.propMeteo }); return; }
   const b = e.target.closest('[data-edit]'); if (!b) return;
   const p = listePivots.courante?.[+b.dataset.edit]; if (p) editerFiche({ cle: p.cle, mois: p.mois, fiche: p.fiche, pivot: p.evenement ? null : p });
 });
@@ -139,19 +145,24 @@ $('#pas').addEventListener('click', (e) => {
 });
 
 // ---------- Briques ----------
-const aide = (cle) => { const t = etat.d?.expl?.aides?.[cle]; return t ? `<details class="aide"><summary>Comment lire</summary>${mdEnHtml(t)}</details>` : ''; };
+const aide = (cle, titre = 'Comment lire') => { const t = etat.d?.expl?.aides?.[cle]; return t ? `<details class="aide"><summary>${titre}</summary>${mdEnHtml(t)}</details>` : ''; };
 const carte = (titre, corps, cls = '') => `<section class="carte ${cls}"><h2>${titre}</h2>${corps}</section>`;
 const zone = (id, h = 300) => `<div class="graph" style="height:${h}px"><canvas id="${id}" role="img" aria-label="Graphique, voir le tableau ci-dessous"></canvas></div>`;
 function tableau(cols, lignes, titre = 'Voir le tableau des données') {
   return `<details class="tab"><summary>${titre}</summary><div class="defile"><table><thead><tr>${cols.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${lignes.map((l) => `<tr>${l.map((v, i) => `<td${i ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
 }
 const persFiltrees = () => C.filtrer(etat.d.pers, etat.periodeMois);
-const libPer = (p) => { const y = p.mois.slice(0, 4), m = +p.mois.slice(5); return !p.pas ? moisFR(p.mois) : p.pas === 12 ? y : `${p.pas === 3 ? 'T' : 'S'}${(m - 1) / p.pas + 1} ${y}`; };
+const libPer = (p) => { const y = p.mois.slice(0, 4), m = +p.mois.slice(5); if (!p.pas) return moisFR(p.mois);
+  return (p.pas === 12 ? y : `${p.pas === 3 ? 'T' : 'S'}${(m - 1) / p.pas + 1} ${y}`) + (p.jours < p.pas * 30.4 * 0.9 ? ' (partiel)' : ''); };
 // Périodes affichées, regroupées selon le choix Mois / 3 mois / 6 mois / Année.
-const persAff = () => C.regrouper(persFiltrees(), etat.pas);
+const persAff = () => {
+  if (etat.pas === 1) return persFiltrees();
+  const fin = new Set(persFiltrees().map((p) => p.date));
+  return C.regrouper(etat.d.pers, etat.pas).filter((g) => g.dates.some((d) => fin.has(d)));
+};
 const uPas = () => ({ 1: '30 j', 3: '3 mois', 6: '6 mois', 12: 'an' })[etat.pas];
 const vPas = (p, c) => C.parPas(p, c, etat.pas);
-const noteBarres = () => `<p class="note">Chaque barre : ${etat.pas === 1 ? 'le relevé ramené à 30 jours' : 'les relevés de la période, ramenés à ' + uPas()}. Tirets : moyenne de la période affichée. Touchez une barre pour le détail${etat.pas === 1 ? ' et la raison' : ''}.</p>`;
+const noteBarres = () => `<p class="note">Chaque barre : ${etat.pas === 1 ? 'le relevé ramené à 30 jours' : 'les relevés de la période, ramenés à ' + (etat.pas === 12 ? '1 an' : uPas()) + ' (« partiel » : période pas encore complète)'}. Pointillés : moyenne de la période affichée. Touchez une barre pour le détail${etat.pas === 1 ? ' et la raison' : ''}.</p>`;
 const statutBadge = (k) => { const s = STATUTS[k] || STATUTS['a-chercher']; return `<span class="statut ${s.classe}"><span aria-hidden="true">${s.icone}</span> ${s.libelle}</span>`; };
 function delta(v, ref, inverse = false) {
   const p = pct(v, ref); if (p == null) return '<span class="delta">–</span>';
@@ -214,6 +225,15 @@ function vueAccueil() {
     ${etat.d.pivots.length ? carte('Derniers points de bascule', listePivots(etat.d.pivots.slice(0, 3)) + '<p><a href="#tendances">Tous les points et tendances</a></p>') : ''}`;
 }
 
+// ---------- Météo (IRM) ----------
+const voirMeteo = () => !!etat.d.meteo && etat.meteoVisible;
+const boutonMeteo = () => (etat.d.meteo ? `<button class="bouton petit secondaire" id="bMeteo" aria-pressed="${etat.meteoVisible}">${etat.meteoVisible ? 'Masquer la météo' : 'Afficher la météo'}</button>` : '');
+function lierMeteo() { const b = $('#bMeteo'); if (b) b.onclick = () => { etat.meteoVisible = !etat.meteoVisible; localStorage.setItem('conso32i.meteo', etat.meteoVisible ? '1' : '0'); rendre(); }; }
+const serieMeteo = (P, c, nom, unite, brut = false) => ({ type: 'line', nom, unite, axe: 'y2', tirets: true, couleur: getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim(), data: P.map((p) => (brut ? p[c] ?? null : vPas(p, c))) });
+const SOLEIL = 'Soleil, IRM', DJ = 'Degrés-jours, IRM';
+// kWh de gaz par degré-jour, seulement en période de chauffe (au moins 100 DJ / 30 j) : sinon l'eau chaude domine.
+const gazParDJ = (p) => (p.dj != null && p.gaz_kwh != null && (p.dj / p.jours) * 30 >= 100 ? p.gaz_kwh / p.dj : null);
+
 function vueElec() {
   const cible = etat.cible && ELEC.includes(etat.cible.cle) ? etat.cible : null;
   if (cible) etat.elecCle = cible.cle;
@@ -227,17 +247,20 @@ function vueElec() {
     <h1>Électricité</h1>
     <div class="bascule" role="group" aria-label="Affichage">
       <button data-m="par30" aria-pressed="${par30}">Par ${etat.pas === 1 ? '30 jours' : uPas()}</button><button data-m="releve" aria-pressed="${!par30}">${etat.pas === 1 ? 'Par relevé' : 'Brut'}</button>
-    </div>
-    ${carte('Maison, solaire, voiture et réseau', zone('gElec', 340) + '<p class="note">Tirets : moyenne de la période affichée.</p>' + aide('aide-par-30-jours') +
-      tableau(['Mois', 'Jours', ...cles.map((k) => ENERGIES[k].nom)], P.slice().reverse().map((p) => [libPer(p), p.jours, ...cles.map((k) => f0(val(p, k)))])))}
+    </div> ${boutonMeteo()}
+    ${carte('Maison, solaire, voiture et réseau', zone('gElec', 340) + '<p class="note">Pointillés : moyenne de la période affichée.</p>' + aide('aide-par-30-jours') + (voirMeteo() ? aide('aide-meteo', 'Courbe météo : comment lire') : '') +
+      tableau(['Période', 'Jours', ...cles.map((k) => ENERGIES[k].nom), ...(etat.d.meteo ? ['Soleil (h)', 'kWh solaire par h de soleil'] : [])],
+        P.slice().reverse().map((p) => [libPer(p), p.jours, ...cles.map((k) => f0(val(p, k))), ...(etat.d.meteo ? [f0(p.soleil), p.solaire != null && p.soleil ? f1(p.solaire / p.soleil) : '–'] : [])])))}
     ${carte('Relevé par relevé', `<div class="bascule" role="group" aria-label="Énergie" id="puces">${cles.map((k) => `<button data-k="${k}" aria-pressed="${k === etat.elecCle}">${ENERGIES[k].nom}</button>`).join('')}</div>` + zone('gElecBarres', 300) + '<div id="gElecBarres-detail"></div>' + noteBarres())}
     ${carte('Même mois, années précédentes : électricité maison', zone('gElecAnnees', 280) + '<p class="note">Par 30 jours, selon le mois couvert par le relevé.</p>')}
     ${num.length ? carte('Compteur numérique : heures pleines et creuses', zone('gHPHC', 240) + blocNumerique(num) + aide('aide-compteur-numerique')) : ''}`;
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.elecMode = b.dataset.m; rendre(); } };
-  graphique($('#gElec'), { labels: P.map(libPer), unite: par30 ? 'kWh / ' + uPas() : 'kWh', series: cles.map((k) => ({ cle: k, nom: ENERGIES[k].nom, moyenne: true, data: P.map((p) => val(p, k)) })) });
+  lierMeteo();
+  graphique($('#gElec'), { labels: P.map(libPer), unite: par30 ? 'kWh / ' + uPas() : 'kWh', series: [...cles.map((k) => ({ cle: k, nom: ENERGIES[k].nom, moyenne: true, data: P.map((p) => val(p, k)) })),
+    ...(voirMeteo() ? [serieMeteo(P, 'soleil', SOLEIL, par30 ? 'h / ' + uPas() : 'h', !par30)] : [])] });
   grapheAnnees('gElecAnnees', 'maison', 'kWh / 30 j');
   $('#puces').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.elecCle = b.dataset.k; rendre(); } };
-  barresReleves('gElecBarres', P, etat.elecCle, etat.elecCle, 'kWh', 0, cible?.mois);
+  barresReleves('gElecBarres', P, etat.elecCle, etat.elecCle, 'kWh', 0, cible?.mois, voirMeteo() ? (Q) => serieMeteo(Q, 'soleil', SOLEIL, 'h / ' + uPas()) : null);
   if (num.length) graphique($('#gHPHC'), { type: 'bar', empile: true, labels: num.map(libPer), unite: 'kWh', series: [
     { nom: 'Import HP', couleur: couleur('reseau'), data: num.map((p) => p.import_hp) },
     { nom: 'Import HC', couleur: couleur('maison'), data: num.map((p) => p.import_hc) }] });
@@ -269,7 +292,7 @@ function grapheAnnees(id, champ, unite, conv = (x) => x) {
 // Une barre par relevé (par 30 jours). Repère : même mois N−1. Point rouge : fiche ou point de bascule.
 // Toucher une barre affiche le détail (jours réels, alerte hors bornes) et la fiche, modifiable.
 const ciblePour = (cle) => { const c = etat.cible; etat.cible = null; return c && c.cle === cle ? c.mois : null; };
-function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null) {
+function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null, extra = null) {
   // Un mois demandé hors de la période choisie : on affiche tout l'historique.
   const P = moisCible && !P0.some((p) => p.mois === moisCible) ? etat.d.pers : P0;
   const tous = C.regrouper(etat.d.pers, etat.pas);
@@ -286,17 +309,20 @@ function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null) {
       <div class="carte-int"><h3>${libPer(p)}</h3>
         <p><strong>${fx(v[i])} ${unite} / ${u30}</strong> · brut ${fx(p[champ])} ${unite} sur ${p.jours} jours${p.nb ? ` (${p.nb} relevés)` : ''} (${dateFR(p.debut)} → ${dateFR(p.date)})</p>
         <p>${p.pas ? 'Même période' : 'Même mois'} N−1 : ${fx(nm1[i])} ${unite} / ${u30} ${nm1[i] != null ? '(' + delta(v[i], nm1[i], cle === 'solaire') + ')' : ''}</p>
-        ${hors(p) ? `<p class="statut piste"><span aria-hidden="true">!</span> Période de ${p.jours} jours, hors ${k.jours_min}–${k.jours_max} jours : exclue des pics et creux.</p>` : ''}</div>
+        ${hors(p) && !p.pas ? `<p class="statut piste"><span aria-hidden="true">!</span> Période de ${p.jours} jours, hors ${k.jours_min}–${k.jours_max} jours : exclue des pics et creux.</p>` : ''}</div>
       ${p.pas ? '' : `<div class="carte-int">${fiche ? `<h3>${esc(fiche.titre)}</h3>${statutBadge(fiche.statut)}${mdEnHtml(fiche.texte)}`
         : piv ? `<h3>${esc(piv.type)}</h3>${statutBadge(piv.statutCle)}<p>${esc(piv.explication)}</p><p class="note">Explication automatique.</p>`
         : '<p class="note">Pas de raison notée pour ce relevé.</p>'}
+        ${piv?.propMeteo && !fiche?.texte ? blocMeteo(piv.propMeteo, `id="${id}-meteo"`) : ''}
         <p class="actions"><button class="bouton petit" id="${id}-raison">${fiche ? 'Modifier la raison' : 'Ajouter une raison'}</button></p></div>`}</div>`;
     if (!p.pas) $('#' + id + '-raison').onclick = () => editerFiche({ cle, mois: p.mois, fiche, pivot: piv });
+    const bm = $('#' + id + '-meteo'); if (bm) bm.onclick = () => editerFiche({ cle, mois: p.mois, fiche, pivot: piv, propose: piv.propMeteo });
   };
   graphique($('#' + id), { type: 'bar', labels: P.map(libPer), unite: unite + ' / ' + u30, onClic: detail, series: [
     { cle, nom: ENERGIES[cle].nom, data: v, moyenne: true },
     { nom: etat.pas === 1 ? 'Même mois N−1' : 'Même période N−1', couleur: css('--ink'), data: nm1, repere: 'line', taille: 10 },
-    { nom: 'Fiche ou point de bascule', couleur: css('--s-8'), data: P.map((p, i) => (ficheDe(p) || pivotDe(p) ? v[i] : null)), repere: 'circle', taille: 5 }] });
+    { nom: 'Fiche ou point de bascule', couleur: css('--s-8'), data: P.map((p, i) => (ficheDe(p) || pivotDe(p) ? v[i] : null)), repere: 'circle', taille: 5 },
+    ...(extra ? [extra(P)] : [])] });
   const iCible = moisCible ? P.map((p) => p.mois).lastIndexOf(moisCible) : -1;
   if (P.length) detail(iCible >= 0 ? iCible : P.length - 1);
   if (iCible >= 0) requestAnimationFrame(() => $('#' + id).closest('.carte').scrollIntoView({ block: 'start' }));
@@ -307,12 +333,16 @@ function vueGaz() {
   const kwh = etat.gazUnite === 'kwh', champ = kwh ? 'gaz_kwh' : 'gaz', u = kwh ? 'kWh' : 'm³';
   main.innerHTML = `
     <h1>Gaz</h1>
-    <div class="bascule" role="group" aria-label="Unité"><button data-u="m3" aria-pressed="${!kwh}">m³</button><button data-u="kwh" aria-pressed="${kwh}">kWh</button></div>
-    ${carte('Consommation par ' + uPas(), zone('gGaz') + '<div id="gGaz-detail"></div>' + noteBarres() + aide('aide-gaz-kwh') + tableau(['Période', 'Jours', 'm³', 'kWh', 'm³ / ' + uPas()], P.slice().reverse().map((p) => [libPer(p), p.jours, f0(p.gaz), f0(p.gaz_kwh), f0(vPas(p, 'gaz'))])))}
+    <div class="bascule" role="group" aria-label="Unité"><button data-u="m3" aria-pressed="${!kwh}">m³</button><button data-u="kwh" aria-pressed="${kwh}">kWh</button></div> ${boutonMeteo()}
+    ${carte('Consommation par ' + uPas(), zone('gGaz') + '<div id="gGaz-detail"></div>' + noteBarres() + aide('aide-gaz-kwh') + (voirMeteo() ? aide('aide-meteo', 'Courbe météo : comment lire') : '') + tableau(['Période', 'Jours', 'm³', 'kWh', 'm³ / ' + uPas()], P.slice().reverse().map((p) => [libPer(p), p.jours, f0(p.gaz), f0(p.gaz_kwh), f0(vPas(p, 'gaz'))])))}
     ${carte('Même mois, années précédentes', zone('gGazAnnees', 280))}
-    ${carte('Degrés-jours (bientôt)', `<p class="note">La comparaison au froid de chaque période (degrés-jours, base 16,5 °C, Namur) arrive avec la collecte météo de la phase D : kWh de gaz par degré-jour, consommation corrigée du climat.</p>${aide('aide-degres-jours')}`)}`;
+    ${etat.d.meteo ? carte('Gaz par degré-jour (corrigé du froid)', zone('gGazDJ', 260) + '<p class="note">kWh de gaz ÷ degrés-jours de la période. Une baisse durable = moins de gaz pour le même froid (isolation, réglages). Mois de chauffe seulement (au moins 100 degrés-jours par 30 jours).</p>' + aide('aide-degres-jours') +
+      tableau(['Mois', 'Degrés-jours', 'Normale', 'Gaz kWh', 'kWh par degré-jour'], P.slice().reverse().map((p) => [libPer(p), f0(p.dj), f0(p.dj_ref), f0(p.gaz_kwh), gazParDJ(p) == null ? '–' : f1(gazParDJ(p))])))
+      : carte('Degrés-jours', `<p class="note">Données météo IRM pas encore disponibles (fichier data/meteo.csv).</p>${aide('aide-degres-jours')}`)}`;
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.gazUnite = b.dataset.u; rendre(); } };
-  barresReleves('gGaz', P, champ, 'gaz', u, 0, ciblePour('gaz'));
+  lierMeteo();
+  barresReleves('gGaz', P, champ, 'gaz', u, 0, ciblePour('gaz'), voirMeteo() ? (Q) => serieMeteo(Q, 'dj', DJ, 'DJ / ' + uPas()) : null);
+  if (etat.d.meteo) graphique($('#gGazDJ'), { labels: P.map(libPer), unite: 'kWh / DJ', series: [{ cle: 'gaz', nom: 'Gaz par degré-jour', points: 3, data: P.map(gazParDJ) }] });
   grapheAnnees('gGazAnnees', champ, u + ' / 30 j');
 }
 
@@ -396,26 +426,33 @@ function listePivots(liste) {
     ${p.valeur != null ? `<div class="p-chiffres">${f0(p.valeur)} ${p.unite} par 30 jours contre ${f0(p.reference)} d'habitude${p.ecart_pct != null ? ` (${p.ecart_pct > 0 ? '+' : '−'}${Math.abs(p.ecart_pct)} %)` : ''}</div>` : ''}
     ${p.fiche?.titre && p.evenement ? `<div class="p-titre">${esc(p.fiche.titre)}${p.fiche.categorie ? ' · ' + esc(CATEGORIES[p.fiche.categorie] || p.fiche.categorie) : ''}</div>` : p.fiche?.categorie ? `<div class="p-titre">${esc(CATEGORIES[p.fiche.categorie] || p.fiche.categorie)}</div>` : ''}
     <div class="p-texte">${p.fiche?.texte ? mdEnHtml(p.fiche.texte) : p.explication ? `<p>${esc(p.explication)}</p><p class="note">Explication automatique, à confirmer ou remplacer.</p>` : '<p class="note">Pas encore de raison.</p>'}</div>
+    ${p.propMeteo && !p.fiche?.texte ? blocMeteo(p.propMeteo, `data-meteo="${i}"`) : ''}
     <p class="actions">${ENERGIES[p.cle] ? `<a class="bouton petit secondaire" href="${lienGraphe(p.cle, p.mois)}">Voir sur le graphique</a> ` : ''}<button class="bouton petit secondaire" data-edit="${i}">${p.fiche?.texte ? 'Modifier' : 'Ajouter une raison'}</button></p>
   </li>`).join('')}</ul>`;
 }
+
+const blocMeteo = (pm, attr) => `<div class="prop-meteo"><p><strong>Proposition météo</strong> : ${esc(pm.texte)}</p><p class="actions"><button class="bouton petit" ${attr}>Vérifier et valider</button></p></div>`;
 
 const MOIS_LONG = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 const titreAuto = (cle, mois, pivot) => `${MOIS_LONG[+mois.slice(5, 7) - 1]} ${mois.slice(0, 4)} : ${(ENERGIES[cle]?.nom || cle).toLowerCase()}${pivot ? ', ' + pivot.type.toLowerCase() : ''}`;
 
 // Fenêtre d'édition d'une raison (fiche du fichier d'explications). nouveau = événement ajouté à la main.
-function editerFiche({ cle = 'maison', mois = '', fiche = null, pivot = null, nouveau = false }) {
+// propose = proposition météo : statut « piste », catégorie « météo » et texte pré-remplis, à valider.
+function editerFiche({ cle = 'maison', mois = '', fiche = null, pivot = null, nouveau = false, propose = null }) {
   const dlg = $('#dlg');
-  const st = fiche?.statut || (pivot ? 'piste' : 'piste');
+  const st = propose ? 'piste' : fiche?.statut || 'piste';
+  const cat = propose ? 'meteo' : fiche?.categorie || 'autre';
+  const txt = propose ? propose.texte : fiche?.texte || '';
   dlg.innerHTML = `<form method="dialog" class="form" id="fFiche">
-    <h2>${nouveau ? 'Ajouter un événement' : fiche ? 'Modifier la raison' : 'Ajouter une raison'}</h2>
+    <h2>${propose ? 'Valider la raison météo' : nouveau ? 'Ajouter un événement' : fiche ? 'Modifier la raison' : 'Ajouter une raison'}</h2>
     ${nouveau ? `<label>Mois <input type="month" name="mois" required value="${esc(mois)}"></label>
       <label>Énergie <select name="cle">${Object.entries(ENERGIES).map(([k, v]) => `<option value="${k}" ${k === cle ? 'selected' : ''}>${v.nom}</option>`).join('')}</select></label>`
       : `<p class="note">${esc(ENERGIES[cle]?.nom || cle)}, ${esc(moisFR(mois))}${pivot ? ' · ' + esc(pivot.type) : ''}</p>`}
     <label>Titre <input name="titre" required maxlength="120" value="${esc(fiche?.titre || (nouveau ? '' : titreAuto(cle, mois, pivot)))}"></label>
     <label>Statut <select name="statut">${Object.entries(STATUTS).map(([k, v]) => `<option value="${k}" ${k === st ? 'selected' : ''}>${v.libelle}</option>`).join('')}</select></label>
-    <label>Catégorie <select name="categorie">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}" ${k === (fiche?.categorie || 'autre') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-    <label>Raison <textarea name="texte" rows="5" placeholder="ex. vacances du 2 au 16, nouveau congélateur…">${esc(fiche?.texte || '')}</textarea></label>
+    <label>Catégorie <select name="categorie">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}" ${k === cat ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>Raison <textarea name="texte" rows="5" placeholder="ex. vacances du 2 au 16, nouveau congélateur…">${esc(txt)}</textarea></label>
+    ${propose ? '<p class="note">Proposition calculée à partir des données IRM. Modifiez si besoin, puis enregistrez pour la valider.</p>' : ''}
     <p class="actions">
       <button class="bouton" value="ok">Enregistrer</button>
       ${fiche && !fiche.manuel && fiche.texte ? '<button class="bouton secondaire" value="retirer" formnovalidate>Retirer la raison</button>' : ''}
@@ -678,6 +715,7 @@ const CONST_CHAMPS = [
   ['base_dj', 'Base des degrés-jours (°C)', 'n', 'Standard belge : 16,5 °C.'],
   ['jours_min', 'Relevé le plus court pour les pics et creux (jours)', 'n', 'En dessous, le relevé est exclu des pics et creux.'],
   ['jours_max', 'Relevé le plus long pour les pics et creux (jours)', 'n', 'Au-dessus, le relevé est exclu.'],
+  ['seuil_meteo', 'Seuil des propositions météo (%)', 'n', 'Écart de soleil ou de degrés-jours, par rapport aux autres années, à partir duquel la météo est proposée comme raison (20 %).'],
   ['arriere_depuis', 'Panneaux arrière comptés depuis', 'month', 'Mise en service.'],
   ['compteur_depuis', 'Compteur numérique depuis le', 'date', 'Après cette date : import/export HP et HC, index jour/nuit recalculés.']
 ];
@@ -705,6 +743,9 @@ function vueReglages() {
     ${etat.brut ? carte('Constantes', `<form id="fConst" class="form">
       ${CONST_CHAMPS.map(([cle, lib, type, aideTxt]) => `<label>${lib} <input name="${cle}" ${type === 'n' ? 'inputmode="decimal"' : `type="${type}"`} value="${esc(type === 'n' ? String(K()[cle]).replace('.', ',') : K()[cle])}" required><small>${aideTxt}</small></label>`).join('')}
       <p class="actions"><button class="bouton" type="submit">Enregistrer et recalculer</button> <button class="bouton secondaire" type="button" id="constDefaut">Valeurs par défaut</button></p></form>`) : ''}
+    ${etat.brut ? carte('Météo IRM', `<p>${etat.brut.meteo?.length ? `Dernier jour reçu : <strong>${dateFR(etat.brut.meteo.at(-1).date)}</strong> (${etat.brut.meteo.length} jours).` : 'Aucune donnée météo pour l’instant.'}</p>
+      <p class="note">Mise à jour automatique chaque matin par GitHub Actions, station IRM d’Ernage (Gembloux). Les jours manquants sont rattrapés automatiquement. Données IRM/KMI, licence CC BY 4.0.</p>
+      <p class="actions"><a class="bouton secondaire" href="https://github.com/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/actions/workflows/meteo.yml" target="_blank" rel="noopener">Mettre à jour maintenant</a></p><p class="note">Ouvre GitHub : bouton « Run workflow ». Rechargez l’app une minute après.</p>`) : ''}
     ${carte('Export Numbers', '<p class="note">À venir (phase D bis) : un fichier Numbers complété avec toutes les données, au format du fichier d’origine.</p><p class="actions"><button class="bouton secondaire" disabled>Exporter en Numbers</button></p>')}
     ${etat.d?.expl ? carte('Aide', Object.entries(etat.d.expl.aides).map(([k, t]) => `<h3>${esc(k.replace(/^aide-/, '').replace(/-/g, ' '))}</h3>${mdEnHtml(t)}`).join('')) : ''}`;
   $('#fCfg').onsubmit = (ev) => { ev.preventDefault(); const f = new FormData(ev.target); Object.assign(etat.cfg, Object.fromEntries(['owner', 'repo', 'branch', 'token'].map((k) => [k, String(f.get(k)).trim()])), { mode: '' }); ecrireConfig(etat.cfg); location.hash = 'accueil'; demarrer(); };

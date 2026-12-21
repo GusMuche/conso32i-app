@@ -127,3 +127,5 @@ a.bouton.petit { display: inline-flex; align-items: center; }
 .bascule.defile-h { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: thin; }
 .bascule.defile-h button { white-space: nowrap; flex: 0 0 auto; }
 .filtres { flex-direction: column; align-items: flex-start; }
+.prop-meteo { border-left: 3px solid var(--ink-2); padding: .3rem .7rem; margin: .4rem 0; background: var(--plan); border-radius: 0 8px 8px 0; font-size: .9rem; }
+.prop-meteo p { margin: .2rem 0; }

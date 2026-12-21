@@ -17,6 +17,7 @@ export const FICHIERS = {
   officielles: 'data/conso_officielles.csv',
   constantes: 'data/constantes.json',
   brouillon: 'data/brouillon.json',
+  meteo: 'data/meteo.csv',
   explications: 'explications-tendances.md'
 };
 
@@ -66,6 +67,7 @@ async function charger(lire, origine, ecrivable) {
     officielles: f.officielles ? parseCSV(f.officielles.texte) : [],
     constantes: json(f.constantes?.texte, {}),
     brouillon: json(f.brouillon?.texte, null),
+    meteo: f.meteo ? parseCSV(f.meteo.texte) : [],
     explications: f.explications?.texte || ''
   };
 }

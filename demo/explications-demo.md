@@ -27,6 +27,9 @@ Depuis novembre 2026, le compteur numérique donne l'import et l'export en heure
 ### aide-degres-jours
 Les degrés-jours mesurent le froid d'une période (base 16,5 °C, standard belge). Le ratio kWh de gaz par degré-jour sépare l'effet de la météo de celui du comportement ou de l'isolation.
 
+### aide-meteo
+Courbe en tirets (axe de droite) : heures de soleil ou degrés-jours mesurés par l'IRM à Ernage (Gembloux), ramenés à 30 jours. Moins de soleil = moins de production solaire = plus d'électricité prise au réseau. Plus de degrés-jours = plus froid = plus de gaz. Quand un pic ou un creux va avec un écart de soleil ou de froid d'au moins 20 % par rapport aux mêmes dates des autres années, l'app propose une raison « Météo », à vérifier et valider. Le bouton « Masquer la météo » retire les courbes.
+
 ---
 
 ## Tendances de fond
