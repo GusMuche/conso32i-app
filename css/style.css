@@ -124,3 +124,6 @@ table.couts input { width: 100%; min-width: 70px; }
 a.tuile { display: block; color: inherit; text-decoration: none; transition: box-shadow .15s; }
 a.tuile:hover, a.tuile:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 a.bouton.petit { display: inline-flex; align-items: center; }
+.bascule.defile-h { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: thin; }
+.bascule.defile-h button { white-space: nowrap; flex: 0 0 auto; }
+.filtres { flex-direction: column; align-items: flex-start; }

@@ -422,7 +422,7 @@ function vueTendances() {
   main.innerHTML = `
     <h1>Tendances et points de bascule</h1>
     <div class="filtres">
-      <label>Énergie <select id="fEnergie"><option value="">Toutes</option>${Object.entries(ENERGIES).map(([k, v]) => `<option value="${k}" ${k === e ? 'selected' : ''}>${v.nom}</option>`).join('')}</select></label>
+      <div class="bascule defile-h" role="group" aria-label="Énergie" id="fEnergie"><button data-e="" aria-pressed="${!e}">Toutes</button>${Object.entries(ENERGIES).map(([k, v]) => `<button data-e="${k}" aria-pressed="${k === e}">${k === 'maison' ? 'Maison' : v.nom}</button>`).join('')}</div>
       <div class="bascule" role="group" aria-label="Statut"><button data-s="" aria-pressed="${!s}">Tous</button>${Object.entries(STATUTS).map(([k, v]) => `<button data-s="${k}" aria-pressed="${s === k}">${v.libelle} (${compte(k)})</button>`).join('')}</div>
     </div>
     ${e ? carte(`${ENERGIES[e].nom} : relevés et normale du mois`, zone('gPivot', 300) + '<p class="note">Trait plein : par 30 jours. Tirets : médiane du même mois les autres années. Points : points de bascule détectés.</p>') : ''}
@@ -430,9 +430,9 @@ function vueTendances() {
     <p class="actions"><button class="bouton" id="ajoutEvt">Ajouter un événement</button></p>
     ${carte(`Points de bascule et événements (${liste.length})`, listePivots(liste) + aide('aide-statuts'))}
     ${fond.length ? carte('Tendances de fond', fond.map((f) => `<div class="pivot"><div class="p-tete"><strong>${esc(f.titre.replace(/^tendance-/, '').replace(/-/g, ' '))}</strong> ${statutBadge(f.statut)}</div>${mdEnHtml(f.texte)}</div>`).join('')) : ''}`;
-  $('#fEnergie').onchange = (ev) => { etat.filtreEnergie = ev.target.value; rendre(); };
+  $('#fEnergie').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreEnergie = b.dataset.e; rendre(); } };
   $('#ajoutEvt').onclick = () => editerFiche({ cle: e || 'maison', mois: etat.d.pers.at(-1).mois, nouveau: true });
-  main.querySelector('.filtres .bascule').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreStatut = b.dataset.s; rendre(); } };
+  main.querySelector('.filtres .bascule[aria-label="Statut"]').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreStatut = b.dataset.s; rendre(); } };
   if (e) {
     const tous = etat.d.pers;
     const v = P.map((p) => C.par30(p, e));
