@@ -31,7 +31,7 @@ export function graphique(canvas, { type = 'line', labels, series, unite, empile
     if (s.repere) return { type: 'line', label: s.nom, data: s.data, showLine: false, borderColor: c, backgroundColor: c, pointStyle: s.repere, pointRadius: s.taille || 12, pointHoverRadius: (s.taille || 12) + 2, pointBorderWidth: 3, pointBackgroundColor: c, pointBorderColor: s.repere === 'line' ? c : surface, order: 0 };
     return (s.type || type) === 'bar'
       ? { type: 'bar', label: s.nom, data: s.data, backgroundColor: s.couleurs || c, order: 1, borderColor: surface, borderWidth: empile ? { top: 2 } : 0, borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28, categoryPercentage: 0.8, barPercentage: 0.9 }
-      : { type: 'line', label: s.nom, data: s.data, yAxisID: s.axe || 'y', borderColor: c, backgroundColor: c, borderWidth: 2, borderDash: s.tirets ? [5, 4] : [], cubicInterpolationMode: 'monotone', spanGaps: true,
+      : { type: 'line', label: s.nom, data: s.data, yAxisID: s.axe || 'y', borderColor: c, backgroundColor: c, borderWidth: 2, borderDash: s.tirets ? [5, 4] : [], cubicInterpolationMode: 'monotone', spanGaps: !s.trous,
           pointRadius: s.points || 0, pointHoverRadius: 5, pointBorderColor: surface, pointBorderWidth: 2, pointStyle: s.style || 'circle', showLine: s.ligne !== false };
   });
   // Deuxième axe (à droite) pour une série d'une autre unité (ex. heures de soleil).
