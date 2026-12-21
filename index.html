@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="fr-BE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Conso32i</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23257de0'/><path d='M18 4 8 18h7l-2 10 11-15h-7z' fill='white'/></svg>">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="entete">
+  <div class="marque"><a href="#accueil">Conso32i</a><span id="source"></span></div>
+  <nav aria-label="Écrans">
+    <a href="#accueil">Accueil</a><a href="#electricite">Électricité</a><a href="#gaz">Gaz</a><a href="#eau">Eau</a><a href="#annees">Par année</a><a href="#tendances">Tendances</a><a href="#reglages">Réglages</a>
+  </nav>
+  <div id="periode" class="bascule" role="group" aria-label="Période affichée" hidden>
+    <button data-m="12">12 mois</button><button data-m="24">24 mois</button><button data-m="36">36 mois</button><button data-m="0">Tout</button>
+  </div>
+</header>
+<div id="bandeau" class="bandeau" hidden></div>
+<main id="main" tabindex="-1"></main>
+<footer class="pied">Code public, données privées. <a href="https://github.com/GusMuche/conso32i-app">Code source</a></footer>
+<script src="vendor/chart.umd.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

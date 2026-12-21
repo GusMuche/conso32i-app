@@ -1,0 +1,41 @@
+// Graphiques (Chart.js) : couleurs lues dans les variables CSS, survol avec info-bulle.
+const instances = new Map();
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+export const couleur = (cle) => css(`--s-${cle}`) || css('--s-1');
+const fmt = new Intl.NumberFormat('fr-BE', { maximumFractionDigits: 0 });
+
+function base(unite) {
+  const ink2 = css('--ink-2'), grid = css('--grid'), axe = css('--axe');
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      legend: { position: 'top', align: 'start', labels: { color: ink2, boxWidth: 12, boxHeight: 12, usePointStyle: true, pointStyle: 'rectRounded' } },
+      tooltip: { callbacks: { label: (c) => `${c.dataset.label} : ${c.parsed.y == null ? '–' : fmt.format(c.parsed.y)} ${unite}` } }
+    },
+    scales: {
+      x: { ticks: { color: ink2, maxRotation: 0, autoSkip: true, autoSkipPadding: 16 }, grid: { display: false }, border: { color: axe } },
+      y: { beginAtZero: true, ticks: { color: ink2, callback: (v) => fmt.format(v) }, grid: { color: grid }, border: { display: false }, title: { display: true, text: unite, color: ink2 } }
+    }
+  };
+}
+
+export function graphique(canvas, { type = 'line', labels, series, unite, empile = false, legende = true }) {
+  instances.get(canvas)?.destroy();
+  const opts = base(unite);
+  opts.plugins.legend.display = legende && series.length > 1;
+  if (empile) { opts.scales.x.stacked = true; opts.scales.y.stacked = true; }
+  const surface = css('--surface');
+  const ds = series.map((s) => {
+    const c = s.couleur || couleur(s.cle);
+    return type === 'bar'
+      ? { label: s.nom, data: s.data, backgroundColor: c, borderColor: surface, borderWidth: empile ? { top: 2 } : 0, borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28, categoryPercentage: 0.8, barPercentage: 0.9 }
+      : { label: s.nom, data: s.data, borderColor: c, backgroundColor: c, borderWidth: 2, borderDash: s.tirets ? [5, 4] : [], cubicInterpolationMode: 'monotone', spanGaps: true,
+          pointRadius: s.points || 0, pointHoverRadius: 5, pointBorderColor: surface, pointBorderWidth: 2, pointStyle: s.style || 'circle', showLine: s.ligne !== false };
+  });
+  const ch = new window.Chart(canvas, { type, data: { labels, datasets: ds }, options: opts });
+  instances.set(canvas, ch);
+  return ch;
+}
+
+export function toutDetruire() { for (const c of instances.values()) c.destroy(); instances.clear(); }

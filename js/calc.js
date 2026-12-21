@@ -1,0 +1,150 @@
+// Calculs : relevés -> périodes, répartition par jour, cumul par mois et par année.
+// Règles (plan §3.3) :
+//  - gaz, eau, elec_jour, elec_nuit sont des index cumulés ;
+//  - import/export HP/HC, solaire toit/arrière et voiture sont des valeurs de la période ;
+//  - compteur numérique : index jour = précédent + import HP − export HP, nuit = précédent + import HC − export HC ;
+//  - réseau net = Δ jour + Δ nuit ; maison = réseau − voiture + solaire (toit + arrière) ;
+//  - gaz en kWh = m³ × 11,27.
+
+export const CHAMPS = ['gaz', 'gaz_kwh', 'eau', 'jour', 'nuit', 'reseau', 'maison', 'voiture', 'solaire',
+  'solaire_toit', 'solaire_arriere', 'import_hp', 'import_hc', 'export_hp', 'export_hc'];
+
+const DAY = 86400000;
+export const num = (v) => {
+  if (v == null || v === '') return null;
+  const x = typeof v === 'number' ? v : +String(v).replace(',', '.');
+  return Number.isFinite(x) ? x : null;
+};
+export const toDate = (s) => new Date(s + 'T00:00:00Z');
+export const iso = (d) => d.toISOString().slice(0, 10);
+// Mois couvert par un relevé : le mois qui précède sa date (règle EOMONTH(date;-1) du tableur).
+const moisPrecedent = (date) => { const y = +date.slice(0, 4), m = +date.slice(5, 7); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+
+export function normaliserReleves(rows) {
+  const out = rows
+    .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date || ''))
+    .map((r) => ({
+      date: r.date, source: r.source || 'manuel',
+      mois_ref: /^\d{4}-\d{2}$/.test(r.mois_ref || '') ? r.mois_ref : moisPrecedent(r.date),
+      gaz_m3: num(r.gaz_m3), eau_m3: num(r.eau_m3), elec_jour: num(r.elec_jour), elec_nuit: num(r.elec_nuit),
+      import_hp: num(r.import_hp), import_hc: num(r.import_hc), export_hp: num(r.export_hp), export_hc: num(r.export_hc),
+      solaire_toit: num(r.solaire_toit), solaire_arriere: num(r.solaire_arriere), voiture: num(r.voiture),
+      remarque: r.remarque || ''
+    }))
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+  // Index jour/nuit recalculés pour le compteur numérique quand ils manquent.
+  for (let i = 1; i < out.length; i++) {
+    const r = out[i], p = out[i - 1];
+    const numerique = r.import_hp != null || r.import_hc != null;
+    r.numerique = numerique;
+    if (numerique) {
+      if (r.elec_jour == null && p.elec_jour != null) r.elec_jour = p.elec_jour + (r.import_hp || 0) - (r.export_hp || 0);
+      if (r.elec_nuit == null && p.elec_nuit != null) r.elec_nuit = p.elec_nuit + (r.import_hc || 0) - (r.export_hc || 0);
+    }
+  }
+  return out;
+}
+
+// Contrôles de cohérence (plan §7 phase A) : index qui reculent, doublons, périodes anormales.
+export function controler(releves) {
+  const alertes = [];
+  for (let i = 1; i < releves.length; i++) {
+    const r = releves[i], p = releves[i - 1];
+    if (r.date === p.date) alertes.push({ date: r.date, texte: 'Deux relevés à la même date.' });
+    for (const [c, nom] of [['gaz_m3', 'gaz'], ['eau_m3', 'eau']])
+      if (r[c] != null && p[c] != null && r[c] < p[c]) alertes.push({ date: r.date, texte: `Index ${nom} qui recule (${p[c]} → ${r[c]}).` });
+  }
+  return alertes;
+}
+
+export function periodes(releves, kwhParM3 = 11.27) {
+  const out = [];
+  for (let i = 1; i < releves.length; i++) {
+    const r = releves[i], p = releves[i - 1];
+    const jours = Math.round((toDate(r.date) - toDate(p.date)) / DAY);
+    if (jours <= 0) continue;
+    const d = (c) => (r[c] != null && p[c] != null ? r[c] - p[c] : null);
+    const jour = d('elec_jour'), nuit = d('elec_nuit');
+    const reseau = jour != null && nuit != null ? jour + nuit : null;
+    const st = r.solaire_toit, sa = r.solaire_arriere;
+    const solaire = st == null && sa == null ? null : (st || 0) + (sa || 0);
+    const voiture = r.voiture;
+    const maison = reseau == null ? null : reseau - (voiture || 0) + (solaire || 0);
+    const gaz = d('gaz_m3');
+    out.push({
+      debut: p.date, date: r.date, jours, mois: r.mois_ref, numerique: !!r.numerique, source: r.source, remarque: r.remarque,
+      gaz, gaz_kwh: gaz == null ? null : gaz * kwhParM3, eau: d('eau_m3'), jour, nuit, reseau, maison, voiture, solaire,
+      solaire_toit: st, solaire_arriere: sa,
+      import_hp: r.import_hp, import_hc: r.import_hc, export_hp: r.export_hp, export_hc: r.export_hc
+    });
+  }
+  return out;
+}
+
+export const par30 = (p, champ) => (p[champ] == null ? null : (p[champ] / p.jours) * 30);
+
+// Somme d'un champ sur [debut, fin[ en répartissant chaque période uniformément sur ses jours.
+export function somme(pers, champ, debut, fin) {
+  const a = toDate(debut), b = toDate(fin);
+  let tot = 0, couvert = 0, vu = false;
+  for (const p of pers) {
+    const pa = toDate(p.debut), pb = toDate(p.date);
+    const o = Math.min(b, pb) - Math.max(a, pa);
+    if (o <= 0) continue;
+    const jo = o / DAY;
+    couvert += jo;
+    if (p[champ] == null) continue;
+    vu = true;
+    tot += (p[champ] / p.jours) * jo;
+  }
+  return { valeur: vu ? tot : null, jours: Math.round(couvert) };
+}
+
+export function parAnnee(pers) {
+  if (!pers.length) return [];
+  const y0 = +pers[0].debut.slice(0, 4), y1 = +pers[pers.length - 1].date.slice(0, 4);
+  const fin = pers[pers.length - 1].date;
+  const out = [];
+  for (let y = y0; y <= y1; y++) {
+    const a = `${y}-01-01`, b = `${y + 1}-01-01`;
+    const ligne = { annee: y };
+    let jours = 0;
+    for (const c of CHAMPS) { const s = somme(pers, c, a, b); ligne[c] = s.valeur; jours = Math.max(jours, s.jours); }
+    ligne.jours = jours;
+    ligne.complete = jours >= 365;
+    ligne.enCours = b > fin && a <= fin;
+    if (jours > 0) out.push(ligne);
+  }
+  return out;
+}
+
+// Depuis le 1er janvier jusqu'au dernier relevé, comparé à la même période l'an dernier.
+export function depuisJanvier(pers) {
+  if (!pers.length) return null;
+  const fin = pers[pers.length - 1].date;
+  const y = +fin.slice(0, 4);
+  const finPrec = (y - 1) + fin.slice(4);
+  const res = { fin, annee: y, champs: {} };
+  for (const c of CHAMPS) {
+    const cur = somme(pers, c, `${y}-01-01`, fin), prec = somme(pers, c, `${y - 1}-01-01`, finPrec);
+    res.champs[c] = { valeur: cur.valeur, precedent: prec.valeur, jours: cur.jours, joursPrec: prec.jours };
+  }
+  return res;
+}
+
+// Filtre des périodes selon le sélecteur (12, 24, 36 mois ou tout).
+export function filtrer(pers, mois) {
+  if (!mois || !pers.length) return pers;
+  const fin = toDate(pers[pers.length - 1].date);
+  const lim = new Date(Date.UTC(fin.getUTCFullYear(), fin.getUTCMonth() - mois, fin.getUTCDate()));
+  return pers.filter((p) => toDate(p.date) > lim);
+}
+
+// Entrée de pivots.js : mêmes noms de colonnes que le tableur d'origine.
+export function lignesPivots(pers) {
+  return pers.map((p) => ({
+    'Date relevé': p.date, 'Mois': p.mois, 'Jours': p.jours, 'Solaire arrière': p.solaire_arriere, 'Remarque': p.remarque,
+    'Conso maison': p.maison, 'Voiture': p.voiture, 'Solaire total': p.solaire, 'Réseau net': p.reseau,
+    'Gaz (m³)': p.gaz, 'Eau (m³)': p.eau
+  }));
+}
