@@ -108,3 +108,16 @@ textarea { font: inherit; padding: .5rem .6rem; border-radius: 8px; border: 1px 
 .bandeau-int { background: var(--piste-bg); padding: .4rem .7rem; border-radius: 8px; font-size: .875rem; }
 table.couts input { width: 100%; min-width: 70px; }
 .bouton.danger-plein { background: var(--chercher); }
+.tuile.bon { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.tuile.mauvais { background: var(--chercher-bg); border-color: color-mix(in srgb, var(--chercher) 35%, transparent); }
+.t-mois { font-size: .8rem; margin-top: .35rem; color: var(--ink); font-weight: 600; }
+.legende-tuiles { font-size: .8rem; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.lt { display: inline-block; width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--bord); margin-left: .4rem; }
+.lt.bon { background: var(--ok-bg); } .lt.neutre { background: var(--surface); } .lt.mauvais { background: var(--chercher-bg); }
+/* iPad et plus : textes des tendances plus grands */
+@media (min-width: 768px) {
+  .pivot { font-size: 1.1rem; }
+  .p-texte, .carte-int p { font-size: 1.1rem; line-height: 1.55; }
+  .p-chiffres, .p-titre { font-size: 1rem; }
+  .p-type, .statut { font-size: .85rem; }
+}

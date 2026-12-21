@@ -155,10 +155,19 @@ function vueErreur() {
 function vueAccueil() {
   const { pers, alertes } = etat.d;
   const y = C.depuisJanvier(pers);
-  const tuile = (cle, nom, unite, val, prec, dec = 0, sub = '', inverse = false) => `<div class="tuile" style="--c:${couleur(cle)}">
+  // Tendance du mois : dernier relevé (par 30 jours) comparé au même mois l'an dernier. Seuil : ±10 %.
+  const der0 = pers.at(-1);
+  const memeMois = pers.find((q) => q.mois === `${+der0.mois.slice(0, 4) - 1}${der0.mois.slice(4)}`);
+  const tendance = (cle, inverse) => {
+    const a = C.par30(der0, cle), b = memeMois ? C.par30(memeMois, cle) : null, p = pct(a, b);
+    if (p == null) return { cls: '', txt: '' };
+    const cls = Math.abs(p) < 10 ? 'neutre' : (p < 0) !== inverse ? 'bon' : 'mauvais';
+    return { cls, txt: `<div class="t-mois">${moisFR(der0.mois)} : ${p > 0 ? '+' : p < 0 ? '−' : ''}${nf(0).format(Math.abs(Math.round(p)))} % vs ${moisFR(memeMois.mois)}</div>` };
+  };
+  const tuile = (cle, nom, unite, val, prec, dec = 0, sub = '', inverse = false) => { const t = tendance(cle, inverse); return `<div class="tuile ${t.cls}" style="--c:${couleur(cle)}">
       <div class="t-nom"><span class="pastille"></span>${nom}</div>
       <div class="t-val">${dec ? f1(val) : f0(val)} <small>${unite}</small></div>
-      <div class="t-cmp">${delta(val, prec, inverse)} vs ${dec ? f1(prec) : f0(prec)} ${unite} en ${y.annee - 1}</div>${sub}</div>`;
+      <div class="t-cmp">${delta(val, prec, inverse)} vs ${dec ? f1(prec) : f0(prec)} ${unite} en ${y.annee - 1}</div>${sub}${t.txt}</div>`; };
   const c = y.champs;
   const der = pers.slice(-6).reverse();
   const aChercher = etat.d.pivots.filter((p) => p.statutCle === 'a-chercher').length;
@@ -173,6 +182,7 @@ function vueAccueil() {
       ${tuile('gaz', 'Gaz', 'm³', c.gaz.valeur, c.gaz.precedent, 0, `<div class="t-sub">${f0(c.gaz_kwh.valeur)} kWh</div>`)}
       ${tuile('eau', 'Eau', 'm³', c.eau.valeur, c.eau.precedent, 1)}
     </div>
+    <p class="legende-tuiles"><span class="lt bon"></span> mois en mieux <span class="lt neutre"></span> stable (±10 %) <span class="lt mauvais"></span> mois en moins bien · fond : dernier relevé par 30 jours comparé au même mois l'an dernier (pour le solaire, une hausse est en mieux)</p>
     ${aide('aide-conso-maison')}
     ${aChercher ? `<p class="rappel"><a href="#tendances">${aChercher} point${aChercher > 1 ? 's' : ''} de bascule à expliquer</a></p>` : ''}
     ${carte('Derniers relevés', `<div class="defile"><table><thead><tr><th>Période</th><th>Jours</th><th>Maison</th><th>Voiture</th><th>Solaire</th><th>Réseau</th><th>Gaz m³</th><th>Eau m³</th></tr></thead><tbody>
