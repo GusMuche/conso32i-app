@@ -10,7 +10,7 @@ function base(unite) {
     responsive: true, maintainAspectRatio: false, animation: false,
     interaction: { mode: 'index', intersect: false },
     plugins: {
-      legend: { position: 'top', align: 'start', labels: { color: ink2, boxWidth: 12, boxHeight: 12, usePointStyle: true, pointStyle: 'rectRounded' } },
+      legend: { position: 'top', align: 'start', labels: { color: ink2, boxWidth: 12, boxHeight: 12, usePointStyle: true, pointStyle: 'rectRounded', sort: (a, b) => a.datasetIndex - b.datasetIndex } },
       tooltip: { callbacks: { label: (c) => `${c.dataset.label} : ${c.parsed.y == null ? '–' : fmt.format(c.parsed.y)} ${unite}` } }
     },
     scales: {
@@ -20,7 +20,7 @@ function base(unite) {
   };
 }
 
-export function graphique(canvas, { type = 'line', labels, series, unite, empile = false, legende = true }) {
+export function graphique(canvas, { type = 'line', labels, series, unite, empile = false, legende = true, onClic = null }) {
   instances.get(canvas)?.destroy();
   const opts = base(unite);
   opts.plugins.legend.display = legende && series.length > 1;
@@ -28,11 +28,13 @@ export function graphique(canvas, { type = 'line', labels, series, unite, empile
   const surface = css('--surface');
   const ds = series.map((s) => {
     const c = s.couleur || couleur(s.cle);
-    return type === 'bar'
-      ? { label: s.nom, data: s.data, backgroundColor: c, borderColor: surface, borderWidth: empile ? { top: 2 } : 0, borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28, categoryPercentage: 0.8, barPercentage: 0.9 }
+    if (s.repere) return { type: 'line', label: s.nom, data: s.data, showLine: false, borderColor: c, backgroundColor: c, pointStyle: s.repere, pointRadius: s.taille || 12, pointHoverRadius: (s.taille || 12) + 2, pointBorderWidth: 3, pointBackgroundColor: c, pointBorderColor: s.repere === 'line' ? c : surface, order: 0 };
+    return (s.type || type) === 'bar'
+      ? { type: 'bar', label: s.nom, data: s.data, backgroundColor: s.couleurs || c, order: 1, borderColor: surface, borderWidth: empile ? { top: 2 } : 0, borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28, categoryPercentage: 0.8, barPercentage: 0.9 }
       : { label: s.nom, data: s.data, borderColor: c, backgroundColor: c, borderWidth: 2, borderDash: s.tirets ? [5, 4] : [], cubicInterpolationMode: 'monotone', spanGaps: true,
           pointRadius: s.points || 0, pointHoverRadius: 5, pointBorderColor: surface, pointBorderWidth: 2, pointStyle: s.style || 'circle', showLine: s.ligne !== false };
   });
+  if (onClic) opts.onClick = (_, els) => { if (els.length) onClic(els[0].index); };
   const ch = new window.Chart(canvas, { type, data: { labels, datasets: ds }, options: opts });
   instances.set(canvas, ch);
   return ch;

@@ -114,7 +114,8 @@ function vueAccueil() {
       <div class="t-val">${dec ? f1(val) : f0(val)} <small>${unite}</small></div>
       <div class="t-cmp">${delta(val, prec, inverse)} vs ${dec ? f1(prec) : f0(prec)} ${unite} en ${y.annee - 1}</div>${sub}</div>`;
   const c = y.champs;
-  const der = pers.slice(-4).reverse();
+  const der = pers.slice(-6).reverse();
+  const aChercher = etat.d.pivots.filter((p) => p.statutCle === 'a-chercher').length;
   main.innerHTML = `
     <h1>Depuis le 1<sup>er</sup> janvier ${y.annee}</h1>
     <p class="sous">Du 1<sup>er</sup> janvier au ${dateFR(y.fin)}, comparé à la même période de ${y.annee - 1}. Les relevés à cheval sur deux périodes sont répartis au prorata des jours.</p>
@@ -127,6 +128,7 @@ function vueAccueil() {
       ${tuile('eau', 'Eau', 'm³', c.eau.valeur, c.eau.precedent, 1)}
     </div>
     ${aide('aide-conso-maison')}
+    ${aChercher ? `<p class="rappel"><a href="#tendances">${aChercher} point${aChercher > 1 ? 's' : ''} de bascule à expliquer</a></p>` : ''}
     ${carte('Derniers relevés', `<div class="defile"><table><thead><tr><th>Période</th><th>Jours</th><th>Maison</th><th>Voiture</th><th>Solaire</th><th>Réseau</th><th>Gaz m³</th><th>Eau m³</th></tr></thead><tbody>
       ${der.map((p) => `<tr><td>${dateFR(p.debut)} → ${dateFR(p.date)}</td><td class="n">${p.jours}</td><td class="n">${f0(p.maison)}</td><td class="n">${f0(p.voiture)}</td><td class="n">${f0(p.solaire)}</td><td class="n">${f0(p.reseau)}</td><td class="n">${f0(p.gaz)}</td><td class="n">${f1(p.eau)}</td></tr>`).join('')}
     </tbody></table></div><p class="note">Valeurs du relevé (kWh sauf indication). Source du dernier relevé : ${esc(etat.d.releves.at(-1).source)}.</p>`)}
@@ -139,7 +141,7 @@ function vueElec() {
   const par30 = etat.elecMode === 'par30';
   const val = (p, c) => (par30 ? C.par30(p, c) : p[c]);
   const cles = ['maison', 'solaire', 'voiture', 'reseau'];
-  const num = etat.d.pers.filter((p) => p.numerique);
+  const num = etat.d.pers.filter((p, i, a) => p.numerique && i > 0 && a[i - 1].numerique);
   main.innerHTML = `
     <h1>Électricité</h1>
     <div class="bascule" role="group" aria-label="Affichage">
@@ -161,10 +163,10 @@ function blocNumerique(num) {
   const lignes = num.slice().reverse().map((p) => {
     const exp = (p.export_hp || 0) + (p.export_hc || 0), imp = (p.import_hp || 0) + (p.import_hc || 0);
     const auto = p.solaire != null ? p.solaire - exp : null;
-    return [libPer(p), f0(p.import_hp), f0(p.import_hc), f0(exp), f0(auto), auto != null && p.solaire ? f0((auto / p.solaire) * 100) + ' %' : '–', imp ? f0((p.import_hc / imp) * 100) + ' %' : '–'];
+    return [libPer(p), f0(p.import_hp), f0(p.import_hc), f0(exp), f0(auto), auto != null && p.solaire ? f0((auto / p.solaire) * 100) + ' %' : '–', auto != null && p.maison ? f0((auto / p.maison) * 100) + ' %' : '–', imp ? f0((p.import_hc / imp) * 100) + ' %' : '–'];
   });
-  return `<div class="defile"><table><thead><tr><th>Mois</th><th>Import HP</th><th>Import HC</th><th>Injection</th><th>Autoconsommé</th><th>Taux d'autoconso</th><th>Part HC de l'import</th></tr></thead><tbody>${lignes.map((l) => `<tr>${l.map((v, i) => `<td${i ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-  <p class="note">Autoconsommé = production solaire − injection (kWh). Taux d'autoconsommation = autoconsommé ÷ production.</p>`;
+  return `<div class="defile"><table><thead><tr><th>Mois</th><th>Import HP</th><th>Import HC</th><th>Injection</th><th>Autoconsommé</th><th>Taux d'autoconso</th><th>Part solaire de la maison</th><th>Part HC de l'import</th></tr></thead><tbody>${lignes.map((l) => `<tr>${l.map((v, i) => `<td${i ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+  <p class="note">Autoconsommé = production solaire − injection (kWh). Taux d'autoconsommation = autoconsommé ÷ production. Part solaire de la maison = autoconsommé ÷ conso maison. Le premier relevé du compteur numérique, partiel, est exclu.</p>`;
 }
 
 // Barres groupées : un groupe par mois de l'année, une barre par année (couleur fixe par année).
@@ -179,16 +181,48 @@ function grapheAnnees(id, champ, unite, conv = (x) => x) {
   })) });
 }
 
+
+// Une barre par relevé (par 30 jours). Repère : même mois N−1. Point rouge : fiche ou point de bascule.
+// Relevés hors 25–35 jours en barre pâle. Toucher une barre affiche le détail et la fiche.
+function barresReleves(id, P, champ, cle, unite, dec = 0) {
+  const tous = etat.d.pers;
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const v = P.map((p) => C.par30(p, champ));
+  const nm1 = P.map((p) => { const m = `${+p.mois.slice(0, 4) - 1}${p.mois.slice(4)}`; const q = tous.find((x) => x.mois === m); return q ? C.par30(q, champ) : null; });
+  const ficheDe = (p) => etat.d.expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
+  const pivotDe = (p) => etat.d.pivots.find((q) => q.cle === cle && q.mois === p.mois);
+  const hors = (p) => p.jours < 25 || p.jours > 35;
+  const c = couleur(cle);
+  const fx = dec ? f1 : f0;
+  const detail = (i) => {
+    const p = P[i], fiche = ficheDe(p), piv = pivotDe(p);
+    $('#' + id + '-detail').innerHTML = `<div class="details2">
+      <div class="carte-int"><h3>${libPer(p)}</h3>
+        <p><strong>${fx(v[i])} ${unite} / 30 j</strong> · brut ${fx(p[champ])} ${unite} sur ${p.jours} jours (${dateFR(p.debut)} → ${dateFR(p.date)})</p>
+        <p>Même mois N−1 : ${fx(nm1[i])} ${unite} / 30 j ${nm1[i] != null ? '(' + delta(v[i], nm1[i], cle === 'solaire') + ')' : ''}</p>
+        ${hors(p) ? '<p class="statut piste"><span aria-hidden="true">!</span> Période de ' + p.jours + ' jours, hors 25–35 jours : exclue des pics et creux.</p>' : ''}</div>
+      <div class="carte-int">${fiche ? `<h3>${esc(fiche.titre)}</h3>${statutBadge(fiche.statut)}${mdEnHtml(fiche.texte)}`
+        : piv ? `<h3>${esc(piv.type)}</h3>${statutBadge(piv.statutCle)}<p>${esc(piv.explication)}</p><p class="note">Explication automatique. Ajoutez une fiche <code>${cle}-${p.mois}</code> pour la remplacer.</p>`
+        : `<p class="note">Pas de fiche pour ce relevé. Pour en ajouter une : <code>${cle}-${p.mois}</code> dans le fichier d'explications.</p>`}</div></div>`;
+  };
+  graphique($('#' + id), { type: 'bar', labels: P.map(libPer), unite: unite + ' / 30 j', onClic: detail, series: [
+    { cle, nom: ENERGIES[cle].nom, data: v, couleurs: P.map((p) => (hors(p) ? c + '59' : c)) },
+    { nom: 'Même mois N−1', couleur: css('--ink'), data: nm1, repere: 'line', taille: 10 },
+    { nom: 'Fiche ou point de bascule', couleur: css('--s-8'), data: P.map((p, i) => (ficheDe(p) || pivotDe(p) ? v[i] : null)), repere: 'circle', taille: 5 }] });
+  if (P.length) detail(P.length - 1);
+}
+
 function vueGaz() {
   const P = persFiltrees();
   const kwh = etat.gazUnite === 'kwh', champ = kwh ? 'gaz_kwh' : 'gaz', u = kwh ? 'kWh' : 'm³';
   main.innerHTML = `
     <h1>Gaz</h1>
     <div class="bascule" role="group" aria-label="Unité"><button data-u="m3" aria-pressed="${!kwh}">m³</button><button data-u="kwh" aria-pressed="${kwh}">kWh</button></div>
-    ${carte('Consommation par 30 jours', zone('gGaz') + aide('aide-gaz-kwh') + tableau(['Mois', 'Jours', 'm³', 'kWh', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f0(p.gaz), f0(p.gaz_kwh), f0(C.par30(p, 'gaz'))])))}
-    ${carte('Même mois, années précédentes', zone('gGazAnnees', 280) + `<p class="note">Correction météo (degrés-jours, base 16,5 °C) prévue quand la météo de Namur sera branchée.</p>${aide('aide-degres-jours')}`)}`;
+    ${carte('Consommation par 30 jours', zone('gGaz') + '<div id="gGaz-detail"></div><p class="note">Touchez une barre pour le détail. Barres pâles : relevés hors 25–35 jours.</p>' + aide('aide-gaz-kwh') + tableau(['Mois', 'Jours', 'm³', 'kWh', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f0(p.gaz), f0(p.gaz_kwh), f0(C.par30(p, 'gaz'))])))}
+    ${carte('Même mois, années précédentes', zone('gGazAnnees', 280))}
+    ${carte('Degrés-jours (bientôt)', `<p class="note">La comparaison au froid de chaque période (degrés-jours, base 16,5 °C, Namur) arrive avec la collecte météo de la phase D : kWh de gaz par degré-jour, consommation corrigée du climat.</p>${aide('aide-degres-jours')}`)}`;
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.gazUnite = b.dataset.u; rendre(); } };
-  graphique($('#gGaz'), { labels: P.map(libPer), unite: u + ' / 30 j', series: [{ cle: 'gaz', nom: 'Gaz', data: P.map((p) => C.par30(p, champ)) }] });
+  barresReleves('gGaz', P, champ, 'gaz', u);
   grapheAnnees('gGazAnnees', champ, u + ' / 30 j');
 }
 
@@ -196,9 +230,9 @@ function vueEau() {
   const P = persFiltrees();
   main.innerHTML = `
     <h1>Eau</h1>
-    ${carte('Consommation par 30 jours', zone('gEau') + tableau(['Mois', 'Jours', 'm³', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f1(p.eau), f1(C.par30(p, 'eau'))])))}
+    ${carte('Consommation par 30 jours', zone('gEau') + '<div id="gEau-detail"></div><p class="note">Touchez une barre pour le détail. Barres pâles : relevés hors 25–35 jours.</p>' + tableau(['Mois', 'Jours', 'm³', 'm³ / 30 j'], P.slice().reverse().map((p) => [libPer(p), p.jours, f1(p.eau), f1(C.par30(p, 'eau'))])))}
     ${carte('Même mois, années précédentes', zone('gEauAnnees', 280))}`;
-  graphique($('#gEau'), { labels: P.map(libPer), unite: 'm³ / 30 j', series: [{ cle: 'eau', nom: 'Eau', data: P.map((p) => C.par30(p, 'eau')) }] });
+  barresReleves('gEau', P, 'eau', 'eau', 'm³', 1);
   grapheAnnees('gEauAnnees', 'eau', 'm³ / 30 j');
 }
 
