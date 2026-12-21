@@ -430,6 +430,7 @@ function vueTendances() {
     <p class="actions"><button class="bouton" id="ajoutEvt">Ajouter un événement</button></p>
     ${carte(`Points de bascule et événements (${liste.length})`, listePivots(liste) + aide('aide-statuts'))}
     ${fond.length ? carte('Tendances de fond', fond.map((f) => `<div class="pivot"><div class="p-tete"><strong>${esc(f.titre.replace(/^tendance-/, '').replace(/-/g, ' '))}</strong> ${statutBadge(f.statut)}</div>${mdEnHtml(f.texte)}</div>`).join('')) : ''}`;
+  $('#fEnergie button[aria-pressed="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   $('#fEnergie').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreEnergie = b.dataset.e; rendre(); } };
   $('#ajoutEvt').onclick = () => editerFiche({ cle: e || 'maison', mois: etat.d.pers.at(-1).mois, nouveau: true });
   main.querySelector('.filtres .bascule[aria-label="Statut"]').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreStatut = b.dataset.s; rendre(); } };
