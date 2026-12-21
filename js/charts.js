@@ -10,7 +10,7 @@ function base(unite) {
     responsive: true, maintainAspectRatio: false, animation: false,
     interaction: { mode: 'index', intersect: false },
     plugins: {
-      legend: { position: 'top', align: 'start', labels: { color: ink2, boxWidth: 12, boxHeight: 12, usePointStyle: true, pointStyle: 'rectRounded', sort: (a, b) => a.datasetIndex - b.datasetIndex } },
+      legend: { position: 'top', align: 'start', labels: { color: ink2, boxWidth: 12, boxHeight: 12, usePointStyle: true, pointStyle: 'rectRounded', filter: (it, d) => !d.datasets[it.datasetIndex].moy, sort: (a, b) => a.datasetIndex - b.datasetIndex } },
       tooltip: { callbacks: { label: (c) => `${c.dataset.label} : ${c.parsed.y == null ? '–' : fmt.format(c.parsed.y)} ${unite}` } }
     },
     scales: {
@@ -31,9 +31,19 @@ export function graphique(canvas, { type = 'line', labels, series, unite, empile
     if (s.repere) return { type: 'line', label: s.nom, data: s.data, showLine: false, borderColor: c, backgroundColor: c, pointStyle: s.repere, pointRadius: s.taille || 12, pointHoverRadius: (s.taille || 12) + 2, pointBorderWidth: 3, pointBackgroundColor: c, pointBorderColor: s.repere === 'line' ? c : surface, order: 0 };
     return (s.type || type) === 'bar'
       ? { type: 'bar', label: s.nom, data: s.data, backgroundColor: s.couleurs || c, order: 1, borderColor: surface, borderWidth: empile ? { top: 2 } : 0, borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28, categoryPercentage: 0.8, barPercentage: 0.9 }
-      : { label: s.nom, data: s.data, borderColor: c, backgroundColor: c, borderWidth: 2, borderDash: s.tirets ? [5, 4] : [], cubicInterpolationMode: 'monotone', spanGaps: true,
+      : { type: 'line', label: s.nom, data: s.data, yAxisID: s.axe || 'y', borderColor: c, backgroundColor: c, borderWidth: 2, borderDash: s.tirets ? [5, 4] : [], cubicInterpolationMode: 'monotone', spanGaps: !s.trous,
           pointRadius: s.points || 0, pointHoverRadius: 5, pointBorderColor: surface, pointBorderWidth: 2, pointStyle: s.style || 'circle', showLine: s.ligne !== false };
   });
+  // Ligne de moyenne (tirets) de la période affichée, pour chaque série marquée moyenne.
+  for (const s of series.filter((x) => x.moyenne)) {
+    const v = s.data.filter((x) => x != null);
+    if (v.length) ds.push({ type: 'line', label: `Moyenne ${s.nom}`, moy: true, data: labels.map(() => v.reduce((a, b) => a + b, 0) / v.length),
+      borderColor: s.couleur || couleur(s.cle), borderWidth: 2, borderDash: [2, 3], pointRadius: 0, pointHoverRadius: 0, order: 0 });
+  }
+  // Deuxième axe (à droite) pour une série d'une autre unité (ex. heures de soleil).
+  const s2 = series.find((s) => s.axe === 'y2');
+  if (s2) opts.scales.y2 = { position: 'right', beginAtZero: true, grid: { display: false }, border: { display: false }, ticks: { color: css('--ink-2'), callback: (v) => fmt.format(v) }, title: { display: true, text: s2.unite, color: css('--ink-2') } };
+  if (s2) opts.plugins.tooltip.callbacks.label = (c) => `${c.dataset.label} : ${c.parsed.y == null ? '–' : fmt.format(c.parsed.y)} ${series[c.datasetIndex]?.unite || unite}`;
   if (onClic) opts.onClick = (_, els) => { if (els.length) onClic(els[0].index); };
   const ch = new window.Chart(canvas, { type, data: { labels, datasets: ds }, options: opts });
   instances.set(canvas, ch);

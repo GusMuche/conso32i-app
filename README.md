@@ -22,6 +22,7 @@ Options d'adresse : `?demo` force la démo ; `?donnees=<url>` lit un dossier de 
 - `data/constantes.json` (facultatif) : `kwh_m3`, `base_dj`, `jours_min`, `jours_max`, `arriere_depuis` (AAAA-MM), `compteur_depuis` (AAAA-MM-JJ).
 - `data/brouillon.json` (facultatif) : relevé en cours de saisie.
 - Colonne `sources` de `releves.csv` (facultative) : source des champs non manuels, ex. `gaz_m3:photo;voiture:auto`.
+- `data/meteo.csv` (facultatif) : météo IRM par jour (`date, temp_moy, temp_min, temp_max, dj, soleil_h, rayonnement_wm2`), écrite chaque jour par GitHub Actions dans le dépôt de données. Sert aux courbes de soleil et de degrés-jours, au gaz par degré-jour et aux propositions de raisons météo (à valider).
 - `data/conso_officielles.csv` : consommations annuelles officielles (référence 2016–2018).
 - `explications-tendances.md` : textes d'aide et fiches des points de bascule.
 
