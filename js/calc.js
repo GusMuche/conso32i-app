@@ -119,12 +119,15 @@ export function parAnnee(pers) {
 }
 
 // Depuis le 1er janvier jusqu'au dernier relevé, comparé à la même période l'an dernier.
-export function depuisJanvier(pers) {
+// annee (facultatif) : année passée, vue en entier (1er janvier → 31 décembre), comparée à l'année d'avant.
+export function depuisJanvier(pers, annee = null) {
   if (!pers.length) return null;
-  const fin = pers[pers.length - 1].date;
-  const y = +fin.slice(0, 4);
-  const finPrec = (y - 1) + fin.slice(4);
-  const res = { fin, annee: y, champs: {} };
+  const der = pers[pers.length - 1].date;
+  const passee = annee != null && annee < +der.slice(0, 4);
+  const fin = passee ? `${annee + 1}-01-01` : der;
+  const y = passee ? annee : +der.slice(0, 4);
+  const finPrec = passee ? `${y}-01-01` : (y - 1) + fin.slice(4);
+  const res = { fin, annee: y, passee, champs: {} };
   for (const c of CHAMPS) {
     const cur = somme(pers, c, `${y}-01-01`, fin), prec = somme(pers, c, `${y - 1}-01-01`, finPrec);
     res.champs[c] = { valeur: cur.valeur, precedent: prec.valeur, jours: cur.jours, joursPrec: prec.jours };

@@ -28,7 +28,7 @@ const ENERGIES = {
 };
 const PIVOT_CLE = { 'Électricité maison': 'maison', 'Voiture': 'voiture', 'Solaire': 'solaire', 'Réseau net': 'reseau', 'Gaz': 'gaz', 'Eau': 'eau' };
 
-const etat = { cfg: lireConfig(), brut: null, d: null, periodeMois: +(localStorage.getItem('conso32i.periode') ?? 24), gazUnite: 'm3', elecMode: 'par30', filtreEnergie: 'maison', pas: +(localStorage.getItem('conso32i.pas') ?? 1), meteoVisible: localStorage.getItem('conso32i.meteo') !== '0', filtreStatut: '', bilan: 'conso', elecCle: 'maison', saisieMode: 'nouveau', saisieDate: '' };
+const etat = { cfg: lireConfig(), brut: null, d: null, periodeMois: +(localStorage.getItem('conso32i.periode') ?? 24), gazUnite: 'm3', elecMode: 'par30', filtreEnergie: 'maison', pas: +(localStorage.getItem('conso32i.pas') ?? 1), anneeAccueil: null, meteoVisible: localStorage.getItem('conso32i.meteo') !== '0', filtreStatut: '', bilan: 'conso', elecCle: 'maison', saisieMode: 'nouveau', saisieDate: '' };
 
 // Constantes modifiables dans Réglages (data/constantes.json du dépôt de données).
 export const CONSTANTES = { kwh_m3: 11.27, base_dj: 16.5, jours_min: 25, jours_max: 35, seuil_meteo: 20, arriere_depuis: '2026-07', compteur_depuis: '2026-11-01' };
@@ -107,6 +107,15 @@ function vueCourante() {
 const ELEC = ['maison', 'solaire', 'voiture', 'reseau'];
 const lienGraphe = (cle, mois) => (ELEC.includes(cle) ? `#electricite/${cle}/${mois}` : `#${cle}/${cle}/${mois}`);
 window.addEventListener('hashchange', rendre);
+// « Accueil » (menu ou nom de l'app) : retour à l'année en cours, en haut de la page, même si on y est déjà.
+document.querySelector('.entete').addEventListener('click', (e) => {
+  if (!e.target.closest('a[href="#accueil"]')) return;
+  e.preventDefault();
+  etat.anneeAccueil = null;
+  if (location.hash !== '#accueil') history.pushState(null, '', '#accueil');
+  rendre();
+  window.scrollTo(0, 0);
+});
 main.addEventListener('click', (e) => {
   const st = e.target.closest('[data-statut]');
   if (st) { etat.filtreStatut = st.dataset.statut; etat.filtreEnergie = ''; }
@@ -187,26 +196,34 @@ function vueErreur() {
 
 function vueAccueil() {
   const { pers, alertes } = etat.d;
-  const y = C.depuisJanvier(pers);
-  // Tendance du mois : dernier relevé (par 30 jours) comparé au même mois l'an dernier. Seuil : ±10 %.
-  const der0 = pers.at(-1);
+  // Années proposées : de la 2e année de données (il faut l'année d'avant pour comparer) à l'année en cours.
+  const anDer = +pers.at(-1).date.slice(0, 4);
+  const annees = []; for (let a = anDer; a > +pers[0].debut.slice(0, 4); a--) annees.push(a);
+  if (!annees.includes(etat.anneeAccueil)) etat.anneeAccueil = null;
+  const y = C.depuisJanvier(pers, etat.anneeAccueil);
+  // Couleur des tuiles. Année en cours : dernier relevé (par 30 jours) comparé au même mois l'an dernier.
+  // Année passée : total de l'année comparé à l'année d'avant. Seuil : ±10 %.
+  const der0 = y.passee ? pers.filter((q) => q.mois <= `${y.annee}-12`).at(-1) : pers.at(-1);
   const memeMois = pers.find((q) => q.mois === `${+der0.mois.slice(0, 4) - 1}${der0.mois.slice(4)}`);
   const tendance = (cle, inverse) => {
-    const a = C.par30(der0, cle), b = memeMois ? C.par30(memeMois, cle) : null, p = pct(a, b);
+    const p = y.passee ? pct(y.champs[cle].valeur, y.champs[cle].precedent) : pct(C.par30(der0, cle), memeMois ? C.par30(memeMois, cle) : null);
     if (p == null) return { cls: '', txt: '' };
     const cls = Math.abs(p) < 10 ? 'neutre' : (p < 0) !== inverse ? 'bon' : 'mauvais';
-    return { cls, txt: `<div class="t-mois">${moisFR(der0.mois)} : ${p > 0 ? '+' : p < 0 ? '−' : ''}${nf(0).format(Math.abs(Math.round(p)))} % vs ${moisFR(memeMois.mois)}</div>` };
+    const ecart = `${p > 0 ? '+' : p < 0 ? '−' : ''}${nf(0).format(Math.abs(Math.round(p)))} %`;
+    // Année passée : l'écart est déjà sur la ligne de comparaison de la tuile.
+    return { cls, txt: y.passee ? '' : `<div class="t-mois">${moisFR(der0.mois)} : ${ecart} vs ${moisFR(memeMois.mois)}</div>` };
   };
   const tuile = (cle, nom, unite, val, prec, dec = 0, sub = '', inverse = false) => { const t = tendance(cle, inverse); return `<a class="tuile ${t.cls}" href="${lienGraphe(cle, der0.mois)}" style="--c:${couleur(cle)}" title="Voir ${moisFR(der0.mois)} sur le graphique">
       <div class="t-nom"><span class="pastille"></span>${nom}</div>
       <div class="t-val">${dec ? f1(val) : f0(val)} <small>${unite}</small></div>
       <div class="t-cmp">${delta(val, prec, inverse)} vs ${dec ? f1(prec) : f0(prec)} ${unite} en ${y.annee - 1}</div>${sub}${t.txt}</a>`; };
   const c = y.champs;
-  const der = pers.slice(-6).reverse();
+  const der = (y.passee ? pers.filter((p) => p.mois.startsWith(String(y.annee))) : pers.slice(-6)).reverse();
   const aChercher = etat.d.pivots.filter((p) => p.statutCle === 'a-chercher').length;
   main.innerHTML = `
-    <h1>Depuis le 1<sup>er</sup> janvier ${y.annee}</h1>
-    <p class="sous">Du 1<sup>er</sup> janvier au ${dateFR(y.fin)}, comparé à la même période de ${y.annee - 1}. Les relevés à cheval sur deux périodes sont répartis au prorata des jours.</p>
+    <h1>${y.passee ? `Année ${y.annee}` : `Depuis le 1<sup>er</sup> janvier ${y.annee}`}</h1>
+    <div class="bascule defile-h" role="group" aria-label="Année" id="bAnnee">${annees.map((a) => `<button data-a="${a}" aria-pressed="${a === y.annee}">${a}</button>`).join('')}</div>
+    <p class="sous">${y.passee ? `Du 1<sup>er</sup> janvier au 31 décembre ${y.annee}, comparé à ${y.annee - 1}.` : `Du 1<sup>er</sup> janvier au ${dateFR(y.fin)}, comparé à la même période de ${y.annee - 1}.`} Les relevés à cheval sur deux périodes sont répartis au prorata des jours.</p>
     <div class="tuiles">
       ${tuile('maison', 'Électricité maison', 'kWh', c.maison.valeur, c.maison.precedent)}
       ${tuile('voiture', 'Voiture', 'kWh', c.voiture.valeur, c.voiture.precedent)}
@@ -215,14 +232,15 @@ function vueAccueil() {
       ${tuile('gaz', 'Gaz', 'm³', c.gaz.valeur, c.gaz.precedent, 0, `<div class="t-sub">${f0(c.gaz_kwh.valeur)} kWh</div>`)}
       ${tuile('eau', 'Eau', 'm³', c.eau.valeur, c.eau.precedent, 1)}
     </div>
-    <p class="legende-tuiles"><span class="lt bon"></span> mois en mieux <span class="lt neutre"></span> stable (±10 %) <span class="lt mauvais"></span> mois en moins bien · fond : dernier relevé par 30 jours comparé au même mois l'an dernier (pour le solaire, une hausse est en mieux)</p>
+    <p class="legende-tuiles"><span class="lt bon"></span> en mieux <span class="lt neutre"></span> stable (±10 %) <span class="lt mauvais"></span> en moins bien · fond : ${y.passee ? `année ${y.annee} comparée à ${y.annee - 1}` : 'dernier relevé par 30 jours comparé au même mois l\'an dernier'} (pour le solaire, une hausse est en mieux)</p>
     ${aide('aide-conso-maison')}
     ${aChercher ? `<p class="rappel"><a href="#tendances" data-statut="a-chercher">${aChercher} point${aChercher > 1 ? 's' : ''} de bascule à expliquer</a></p>` : ''}
-    ${carte('Derniers relevés', `<div class="defile"><table><thead><tr><th>Période</th><th>Jours</th><th>Maison</th><th>Voiture</th><th>Solaire</th><th>Réseau</th><th>Gaz m³</th><th>Eau m³</th></tr></thead><tbody>
+    ${carte(y.passee ? `Relevés de ${y.annee}` : 'Derniers relevés', `<div class="defile"><table><thead><tr><th>Période</th><th>Jours</th><th>Maison</th><th>Voiture</th><th>Solaire</th><th>Réseau</th><th>Gaz m³</th><th>Eau m³</th></tr></thead><tbody>
       ${der.map((p) => `<tr><td>${dateFR(p.debut)} → ${dateFR(p.date)}</td><td class="n">${p.jours}</td><td class="n">${f0(p.maison)}</td><td class="n">${f0(p.voiture)}</td><td class="n">${f0(p.solaire)}</td><td class="n">${f0(p.reseau)}</td><td class="n">${f0(p.gaz)}</td><td class="n">${f1(p.eau)}</td></tr>`).join('')}
     </tbody></table></div><p class="note">Valeurs du relevé (kWh sauf indication).</p>`)}
     ${alertes.length ? carte('Contrôles', `<ul>${alertes.map((a) => `<li>${dateFR(a.date)} : ${esc(a.texte)}</li>`).join('')}</ul>`, 'alerte') : ''}
     ${etat.d.pivots.length ? carte('Derniers points de bascule', listePivots(etat.d.pivots.slice(0, 3)) + '<p><a href="#tendances">Tous les points et tendances</a></p>') : ''}`;
+  $('#bAnnee').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.anneeAccueil = +b.dataset.a === anDer ? null : +b.dataset.a; rendre(); } };
 }
 
 // ---------- Météo (IRM) ----------
