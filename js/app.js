@@ -1,6 +1,6 @@
 // Conso32i : interface. Données lues par data.js, calculs dans calc.js, points de bascule dans pivots.js.
 import { lireConfig, ecrireConfig, effacerConfig, chargerDonnees, ecrireFichier, FICHIERS } from './data.js';
-import { toCSV } from './csv.js';
+import { toCSV, csvTableur } from './csv.js';
 import * as C from './calc.js';
 import { detecterPivots } from './pivots.js';
 import { lireExplications, mdEnHtml, STATUTS, statutDe, CATEGORIES, ecrireFiche, supprimerFiche } from './explications.js';
@@ -858,6 +858,56 @@ const CONST_CHAMPS = [
   ['compteur_depuis', 'Compteur numérique depuis le', 'date', 'Après cette date : import/export HP et HC, index jour/nuit recalculés.']
 ];
 
+// ---------- Export CSV pour Numbers ----------
+const EXPORTS = {
+  releves: {
+    nom: 'Relevés',
+    lignes: () => { const pers = new Map(etat.d.pers.map((p) => [p.date, p])); return etat.d.releves.map((r) => ({ ...r, p: pers.get(r.date) || {} })); },
+    colonnes: [
+      ['Date relevé', (r) => r.date], ['Année', (r) => +r.mois_ref.slice(0, 4)], ['Mois', (r) => +r.mois_ref.slice(5, 7)], ['Jours', (r) => r.p.jours],
+      ['Index gaz (m³)', (r) => r.gaz_m3, 3], ['Index eau (m³)', (r) => r.eau_m3, 3], ['Index élec jour (kWh)', (r) => r.elec_jour], ['Index élec nuit (kWh)', (r) => r.elec_nuit],
+      ['Import HP (kWh)', (r) => r.import_hp], ['Import HC (kWh)', (r) => r.import_hc], ['Export HP (kWh)', (r) => r.export_hp], ['Export HC (kWh)', (r) => r.export_hc],
+      ['Solaire toit (kWh)', (r) => r.solaire_toit], ['Solaire arrière (kWh)', (r) => r.solaire_arriere], ['Voiture (kWh)', (r) => r.voiture],
+      ['Conso gaz (m³)', (r) => r.p.gaz, 3], ['Conso gaz (kWh)', (r) => r.p.gaz_kwh], ['Conso eau (m³)', (r) => r.p.eau, 3],
+      ['Réseau net (kWh)', (r) => r.p.reseau], ['Conso maison (kWh)', (r) => r.p.maison],
+      ['Degrés-jours', (r) => r.p.dj, 1], ['Soleil (h)', (r) => r.p.soleil, 1], ['Remarque', (r) => r.remarque]
+    ]
+  },
+  annees: {
+    nom: 'Par année',
+    lignes: () => {
+      const par = new Map();
+      for (const [cle, liste] of [['a', etat.d.annees], ['c', etat.d.couts], ['o', etat.d.officielles]])
+        for (const x of liste) par.set(+x.annee, { a: {}, c: {}, o: {}, ...par.get(+x.annee), [cle]: x });
+      return [...par].sort((x, y) => x[0] - y[0]).map(([annee, x]) => ({ annee, ...x }));
+    },
+    colonnes: [
+      ['Année', (x) => x.annee], ['Jours couverts', (x) => x.a.jours],
+      ['Gaz (m³)', (x) => x.a.gaz, 1], ['Gaz (kWh)', (x) => x.a.gaz_kwh, 0], ['Eau (m³)', (x) => x.a.eau, 1],
+      ['Réseau net (kWh)', (x) => x.a.reseau, 0], ['Conso maison (kWh)', (x) => x.a.maison, 0], ['Voiture (kWh)', (x) => x.a.voiture, 0], ['Solaire (kWh)', (x) => x.a.solaire, 0],
+      ['Coût gaz (€)', (x) => C.num(x.c.gaz_eur)], ['Coût élec (€)', (x) => C.num(x.c.elec_eur)], ['Coût eau (€)', (x) => C.num(x.c.eau_eur)],
+      ['Jours officiels', (x) => C.num(x.o.jours)], ['Gaz officiel (m³)', (x) => C.num(x.o.gaz_m3)], ['Élec officielle (kWh)', (x) => C.num(x.o.elec_total_kwh)]
+    ]
+  },
+  meteo: {
+    nom: 'Météo par jour',
+    lignes: () => etat.brut.meteo || [],
+    colonnes: [
+      ['Date', (m) => m.date], ['Temp. moyenne (°C)', (m) => C.num(m.temp_moy)], ['Temp. min (°C)', (m) => C.num(m.temp_min)], ['Temp. max (°C)', (m) => C.num(m.temp_max)],
+      ['Degrés-jours', (m) => C.num(m.dj)], ['Soleil (h)', (m) => C.num(m.soleil_h)], ['Rayonnement (W/m²)', (m) => C.num(m.rayonnement_wm2)]
+    ]
+  }
+};
+function exporter(cle) {
+  const x = EXPORTS[cle], lignes = x.lignes();
+  if (!lignes.length) return toast('Aucune donnée à exporter.', true);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csvTableur(lignes, x.colonnes)], { type: 'text/csv;charset=utf-8' }));
+  a.download = `conso32i-${etat.d.demo ? 'demo-' : ''}${cle}-${C.iso(new Date())}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
 function vueReglages() {
   const c = etat.cfg;
   main.innerHTML = `
@@ -889,7 +939,8 @@ function vueReglages() {
     ${etat.brut ? carte('Météo IRM', `<p>${etat.brut.meteo?.length ? `Dernier jour reçu : <strong>${dateFR(etat.brut.meteo.at(-1).date)}</strong> (${etat.brut.meteo.length} jours).` : 'Aucune donnée météo pour l’instant.'}</p>
       <p class="note">Mise à jour automatique chaque matin par GitHub Actions, station IRM d’Ernage (Gembloux). Les jours manquants sont rattrapés automatiquement. Données IRM/KMI, licence CC BY 4.0.</p>
       <p class="actions"><a class="bouton secondaire" href="https://github.com/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/actions/workflows/meteo.yml" target="_blank" rel="noopener">Mettre à jour maintenant</a></p><p class="note">Ouvre GitHub : bouton « Run workflow ». Rechargez l’app une minute après.</p>`) : ''}
-    ${carte('Export Numbers', '<p class="note">À venir (phase D bis) : un fichier Numbers complété avec toutes les données, au format du fichier d’origine.</p><p class="actions"><button class="bouton secondaire" disabled>Exporter en Numbers</button></p>')}
+    ${etat.d?.releves ? carte('Export pour Numbers', `<p class="actions">${Object.entries(EXPORTS).map(([k, x]) => `<button class="bouton secondaire" type="button" data-export="${k}">${x.nom}</button>`).join(' ')}</p>
+      <p class="note">Fichiers CSV à ouvrir dans Numbers (région France ou Belgique) : point-virgule, virgule décimale, dates JJ/MM/AAAA.</p>`) : ''}
     ${etat.d?.expl ? carte('Aide', Object.entries(etat.d.expl.aides).map(([k, t]) => `<h3>${esc(k.replace(/^aide-/, '').replace(/-/g, ' '))}</h3>${mdEnHtml(t)}`).join('')) : ''}`;
   $('#fCfg').onsubmit = (ev) => { ev.preventDefault(); const f = new FormData(ev.target); Object.assign(etat.cfg, Object.fromEntries(['owner', 'repo', 'branch', 'token'].map((k) => [k, String(f.get(k)).trim()])), { mode: '' }); ecrireConfig(etat.cfg); location.hash = 'accueil'; demarrer(); };
   $('#fIACle').onsubmit = (ev) => { ev.preventDefault(); ecrireCleIA(String(new FormData(ev.target).get('cle')).trim()); toast(lireCleIA() ? 'Clé enregistrée dans ce navigateur.' : 'Clé effacée.'); };
@@ -908,6 +959,7 @@ function vueReglages() {
     };
     $('#constDefaut').onclick = () => sauver({ ...CONSTANTES });
   }
+  main.querySelectorAll('[data-export]').forEach((b) => { b.onclick = () => exporter(b.dataset.export); });
   $('#demo').onclick = () => { etat.cfg.mode = 'demo'; ecrireConfig(etat.cfg); location.hash = 'accueil'; demarrer(); };
   $('#oublier').onclick = () => { effacerConfig(); etat.cfg = lireConfig(); etat.d = null; location.hash = 'accueil'; rendre(); };
 }
