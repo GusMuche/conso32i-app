@@ -6,9 +6,12 @@ const CLE = 'conso32i.ia';
 export const lireCleIA = () => localStorage.getItem(CLE) || '';
 export const ecrireCleIA = (c) => (c ? localStorage.setItem(CLE, c) : localStorage.removeItem(CLE));
 
-// Modèle principal, puis modèle plus léger si le premier est occupé, trop lent ou retiré.
-export const MODELES = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-export const DELAI = 60; // secondes par modèle
+// Modèle principal, puis modèles de secours si le premier est occupé, trop lent ou retiré.
+export const MODELES = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.1-flash-lite'];
+export const DELAI = 40; // secondes par essai
+export const LOT = 6; // points par demande : une grosse demande dépasse le délai
+const PAUSE = 8; // secondes avant de réessayer les modèles occupés
+const OCCUPE = 'service occupé';
 
 const VERDICTS = ['nouveau', 'garder', 'completer', 'contredire'];
 const SCHEMA = {
@@ -75,34 +78,70 @@ async function appeler(modele, cle, demande, signal) {
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modele}:generateContent`, {
     method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cle },
-    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: demande }] }], generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA } })
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: demande }] }], generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA, thinkingConfig: { thinkingLevel: 'low' } } })
   });
   if (!r.ok) {
     const e = (await r.json().catch(() => null))?.error;
     if (r.status === 401 || r.status === 403 || e?.details?.some((d) => d.reason === 'API_KEY_INVALID'))
       throw Object.assign(new Error('Clé Gemini refusée. Vérifiez-la dans Réglages.'), { definitif: true });
-    throw new Error(r.status === 429 ? 'quota atteint' : r.status >= 500 ? 'service occupé' : `erreur ${r.status}`);
+    throw new Error(r.status === 429 ? 'quota atteint' : r.status >= 500 ? OCCUPE : `erreur ${r.status}`);
   }
   const parts = (await r.json()).candidates?.[0]?.content?.parts || [];
   return JSON.parse(parts.filter((p) => !p.thought).map((p) => p.text || '').join(''));
 }
 
-// Essaie chaque modèle à tour de rôle. signal : bouton Annuler. suivi(modele, raison) : affichage.
-export async function interpreter({ cle, demande, points, signal, suivi = () => {}, delai = DELAI }) {
-  const echecs = [];
-  for (const modele of MODELES) {
-    suivi(modele, echecs.at(-1));
-    const ctl = new AbortController(), arreter = () => ctl.abort();
-    signal.addEventListener('abort', arreter);
-    const t = setTimeout(arreter, delai * 1000);
-    try {
-      return { modele, propositions: nettoyer(await appeler(modele, cle, demande, ctl.signal), points) };
-    } catch (e) {
-      if (signal.aborted || e.definitif) throw e;
-      echecs.push(ctl.signal.aborted ? 'délai dépassé' : e instanceof TypeError ? 'connexion impossible' : e instanceof SyntaxError ? 'réponse illisible' : e.message);
-    } finally {
-      clearTimeout(t); signal.removeEventListener('abort', arreter);
+const attendre = (ms, signal) => new Promise((ok, non) => {
+  const t = setTimeout(ok, ms);
+  signal.addEventListener('abort', () => { clearTimeout(t); non(new Error('annulé')); }, { once: true });
+});
+
+// Un essai, arrêté par le délai ou par le bouton Annuler.
+async function essayer(modele, { cle, demande, points, signal, delai }) {
+  const ctl = new AbortController(), arreter = () => ctl.abort();
+  signal.addEventListener('abort', arreter);
+  const t = setTimeout(arreter, delai * 1000);
+  try {
+    return nettoyer(await appeler(modele, cle, demande, ctl.signal), points);
+  } catch (e) {
+    if (signal.aborted || e.definitif) throw e;
+    throw new Error(ctl.signal.aborted ? 'délai dépassé' : e instanceof TypeError ? 'connexion impossible' : e instanceof SyntaxError ? 'réponse illisible' : e.message);
+  } finally {
+    clearTimeout(t); signal.removeEventListener('abort', arreter);
+  }
+}
+
+// Un lot : chaque modèle à tour de rôle, puis un second essai pour ceux qui étaient occupés.
+async function interpreterLot(modeles, options) {
+  const echecs = new Map();
+  for (const tour of [1, 2]) {
+    const liste = tour === 1 ? modeles : modeles.filter((m) => echecs.get(m) === OCCUPE);
+    if (tour === 2 && liste.length) { options.suivi('Service occupé, nouvel essai dans quelques secondes…'); await attendre(options.pause * 1000, options.signal); }
+    for (const modele of liste) {
+      options.suivi(`Demande envoyée à ${modele}…`);
+      try { return { modele, propositions: await essayer(modele, options) }; } catch (e) {
+        if (options.signal.aborted || e.definitif) throw e;
+        echecs.set(modele, e.message);
+      }
     }
   }
-  throw new Error(`L’IA n’a pas répondu (${MODELES.map((m, i) => `${m} : ${echecs[i]}`).join(' ; ')}). Réessayez plus tard.`);
+  throw new Error(`L’IA n’a pas répondu (${[...echecs].map(([m, e]) => `${m} : ${e}`).join(' ; ')}). Réessayez plus tard.`);
+}
+
+// Envoie les points par lots. Si un lot échoue, les propositions déjà reçues sont gardées (arret = raison).
+export async function interpreter({ cle, demande, points, signal, suivi = () => {}, delai = DELAI, pause = PAUSE }) {
+  const propositions = [], total = Math.ceil(points.length / LOT);
+  let modeles = MODELES;
+  for (let n = 0; n < total; n++) {
+    const lot = points.slice(n * LOT, (n + 1) * LOT);
+    try {
+      const r = await interpreterLot(modeles, { cle, demande: demande(lot), points: lot, signal, delai, pause, suivi: (t) => suivi(`Lot ${n + 1} sur ${total}. ${t}`) });
+      propositions.push(...r.propositions.map((x) => ({ ...x, modele: r.modele })));
+      // Le modèle qui vient de répondre passe en premier pour les lots suivants.
+      modeles = [r.modele, ...MODELES.filter((m) => m !== r.modele)];
+    } catch (e) {
+      if (signal.aborted || !propositions.length) throw e;
+      return { propositions, arret: e.message };
+    }
+  }
+  return { propositions };
 }
