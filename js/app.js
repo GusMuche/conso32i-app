@@ -257,22 +257,24 @@ function vueElec() {
   if (cible) etat.elecCle = cible.cle;
   etat.cible = null;
   const P = persAff();
-  const par30 = etat.elecMode === 'par30';
+  const eur = unitesEur(etat.elecMode), par30 = etat.elecMode !== 'releve';
+  const E = eur ? carteEuros('gElecEur', P, 'maison', 'Coût de l’électricité par an', 'elec_eur') : null;
   const val = (p, c) => (par30 ? vPas(p, c) : p[c]);
   const cles = ['maison', 'solaire', 'voiture', 'reseau'];
   const num = etat.d.pers.filter((p) => p.numerique && p.debut >= K().compteur_depuis);
   main.innerHTML = `
     <h1>Électricité</h1>
     <div class="bascule" role="group" aria-label="Affichage">
-      <button data-m="par30" aria-pressed="${par30}">Par ${etat.pas === 1 ? '30 jours' : uPas()}</button><button data-m="releve" aria-pressed="${!par30}">${etat.pas === 1 ? 'Par relevé' : 'Brut'}</button>
-    </div> ${boutonMeteo()}
-    ${carte('Maison, solaire, voiture et réseau', zone('gElec', 340) + '<p class="note">Pointillés : moyenne de la période affichée.</p>' + aide('aide-par-30-jours') + (voirMeteo() ? aide('aide-meteo', 'Courbe météo : comment lire') : '') +
+      <button data-m="par30" aria-pressed="${par30 && !eur}">Par ${etat.pas === 1 ? '30 jours' : uPas()}</button><button data-m="releve" aria-pressed="${!par30}">${etat.pas === 1 ? 'Par relevé' : 'Brut'}</button>${etat.pas === 12 ? `<button data-m="eur" aria-pressed="${eur}">€</button>` : ''}
+    </div> ${eur ? '' : boutonMeteo()}
+    ${eur ? E.html : carte('Maison, solaire, voiture et réseau', zone('gElec', 340) + '<p class="note">Pointillés : moyenne de la période affichée.</p>' + aide('aide-par-30-jours') + (voirMeteo() ? aide('aide-meteo', 'Courbe météo : comment lire') : '') +
       tableau(['Période', 'Jours', ...cles.map((k) => ENERGIES[k].nom), ...(etat.d.meteo ? ['Soleil (h)', 'kWh solaire par h de soleil'] : [])],
         P.slice().reverse().map((p) => [libPer(p), p.jours, ...cles.map((k) => f0(val(p, k))), ...(etat.d.meteo ? [f0(p.soleil), p.solaire != null && p.soleil ? f1(p.solaire / p.soleil) : '–'] : [])])))}
-    ${carte('Relevé par relevé', `<div class="bascule" role="group" aria-label="Énergie" id="puces">${cles.map((k) => `<button data-k="${k}" aria-pressed="${k === etat.elecCle}">${ENERGIES[k].nom}</button>`).join('')}</div>` + zone('gElecBarres', 300) + '<div id="gElecBarres-detail"></div>' + noteBarres())}
-    ${carte('Même mois, années précédentes : électricité maison', zone('gElecAnnees', 280) + '<p class="note">Par 30 jours, selon le mois couvert par le relevé.</p>')}
-    ${num.length ? carte('Compteur numérique : heures pleines et creuses', zone('gHPHC', 240) + blocNumerique(num) + aide('aide-compteur-numerique')) : ''}`;
+    ${eur ? '' : carte('Relevé par relevé', `<div class="bascule" role="group" aria-label="Énergie" id="puces">${cles.map((k) => `<button data-k="${k}" aria-pressed="${k === etat.elecCle}">${ENERGIES[k].nom}</button>`).join('')}</div>` + zone('gElecBarres', 300) + '<div id="gElecBarres-detail"></div>' + noteBarres())}
+    ${eur ? '' : carte('Même mois, années précédentes : électricité maison', zone('gElecAnnees', 280) + '<p class="note">Par 30 jours, selon le mois couvert par le relevé.</p>')}
+    ${!eur && num.length ? carte('Compteur numérique : heures pleines et creuses', zone('gHPHC', 240) + blocNumerique(num) + aide('aide-compteur-numerique')) : ''}`;
   main.querySelector('.bascule').onclick = (e) => { const b = e.target.closest('button'); if (b) { etat.elecMode = b.dataset.m; rendre(); } };
+  if (eur) { E.dessiner(); return; }
   lierMeteo();
   graphique($('#gElec'), { labels: P.map(libPer), unite: par30 ? 'kWh / ' + uPas() : 'kWh', series: [...cles.map((k) => ({ cle: k, nom: ENERGIES[k].nom, moyenne: true, data: P.map((p) => val(p, k)) })),
     ...(voirMeteo() ? [serieMeteo(P, 'soleil', SOLEIL, par30 ? 'h / ' + uPas() : 'h', !par30)] : [])] });
@@ -307,7 +309,7 @@ function grapheAnnees(id, champ, unite, conv = (x) => x) {
 }
 
 
-// Une barre par relevé (par 30 jours). Repère : même mois N−1. Point rouge : fiche ou point de bascule.
+// Une barre par relevé (par 30 jours). Repère : même mois N−1. Points : rouge à expliquer, orange clair expliqué.
 // Toucher une barre affiche le détail (jours réels, alerte hors bornes) et la fiche, modifiable.
 const ciblePour = (cle) => { const c = etat.cible; etat.cible = null; return c && c.cle === cle ? c.mois : null; };
 function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null, extra = null) {
@@ -319,6 +321,7 @@ function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null, ext
   const nm1 = P.map((p) => { const m = `${+p.mois.slice(0, 4) - 1}${p.mois.slice(4)}`; const q = tous.find((x) => x.mois === m); return q ? vPas(q, champ) : null; });
   const ficheDe = (p) => !p.pas && etat.d.expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
   const pivotDe = (p) => !p.pas && etat.d.pivots.find((q) => q.cle === cle && q.mois === p.mois);
+  const expl = (p) => { const f = ficheDe(p), q = pivotDe(p); return (f ? f.statut : q ? q.statutCle : null) === 'explique'; };
   const k = K(), hors = (p) => p.jours < k.jours_min || p.jours > k.jours_max;
     const fx = dec ? f1 : f0;
   const detail = (i) => {
@@ -339,7 +342,9 @@ function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null, ext
   graphique($('#' + id), { type: 'bar', labels: P.map(libPer), unite: unite + ' / ' + u30, onClic: detail, series: [
     { cle, nom: ENERGIES[cle].nom, data: v, moyenne: true },
     { nom: etat.pas === 1 ? 'Même mois N−1' : 'Même période N−1', couleur: css('--ink'), data: nm1, repere: 'line', taille: 10 },
-    { nom: 'Fiche ou point de bascule', couleur: css('--s-8'), data: P.map((p, i) => (ficheDe(p) || pivotDe(p) ? v[i] : null)), repere: 'circle', taille: 5 },
+    // Points d'explication : rouge = à expliquer, orange clair = expliqué.
+    { nom: 'À expliquer', couleur: css('--s-8'), data: P.map((p, i) => (!expl(p) && (ficheDe(p) || pivotDe(p)) ? v[i] : null)), repere: 'circle', taille: 6 },
+    { nom: 'Expliqué', couleur: '#f7b977', data: P.map((p, i) => (expl(p) ? v[i] : null)), repere: 'circle', taille: 6 },
     ...(extra ? [extra(P)] : [])] });
   const iCible = moisCible ? P.map((p) => p.mois).lastIndexOf(moisCible) : -1;
   if (P.length) detail(iCible >= 0 ? iCible : P.length - 1);
@@ -348,8 +353,8 @@ function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null, ext
 
 // Coûts annuels (€) saisis à la main, en barres : une barre par année affichée (vue « Année » seulement).
 const unitesEur = (cur) => etat.pas === 12 && cur === 'eur';
-function carteEuros(id, P, cle, titre) {
-  const col = cle + '_eur', an = P.map((p) => p.mois.slice(0, 4));
+function carteEuros(id, P, cle, titre, col = cle + '_eur') {
+  const an = P.map((p) => p.mois.slice(0, 4));
   const v = an.map((a) => { const c = etat.d.couts.find((x) => x.annee === a); return c ? C.num(c[col]) : null; });
   return { html: carte(titre, zone(id) + '<p class="note">Factures annuelles saisies à la main (écran Saisie). Année sans facture : pas de barre.</p>' + tableau(['Année', '€'], an.map((a, i) => [a, v[i] == null ? '–' : f0(v[i]) + ' €']).reverse())),
     dessiner: () => graphique($('#' + id), { type: 'bar', labels: an, unite: '€', series: [{ cle, nom: ENERGIES[cle].nom, data: v, moyenne: true }] }) };
