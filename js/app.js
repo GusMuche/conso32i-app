@@ -250,6 +250,8 @@ const boutonMeteo = () => (etat.d.meteo ? `<button class="bouton petit secondair
 function lierMeteo() { const b = $('#bMeteo'); if (b) b.onclick = () => { etat.meteoVisible = !etat.meteoVisible; localStorage.setItem('conso32i.meteo', etat.meteoVisible ? '1' : '0'); rendre(); }; }
 const serieMeteo = (P, c, nom, unite, brut = false) => ({ type: 'line', nom, unite, axe: 'y2', tirets: true, couleur: getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim(), data: P.map((p) => (brut ? p[c] ?? null : vPas(p, c))) });
 const SOLEIL = 'Soleil, IRM', DJ = 'Degrés-jours, IRM';
+// Tendances : météo utile par énergie [champ, nom, unité]. Voiture et eau : pas de lien direct, pas de courbe.
+const METEO_TENDANCE = { gaz: ['dj', DJ, 'DJ / 30 j'], maison: ['soleil', SOLEIL, 'h / 30 j'], solaire: ['soleil', SOLEIL, 'h / 30 j'], reseau: ['soleil', SOLEIL, 'h / 30 j'] };
 // kWh de gaz par degré-jour, seulement en période de chauffe (au moins 100 DJ / 30 j) : sinon l'eau chaude domine.
 const gazParDJ = (p) => (p.dj != null && p.gaz_kwh != null && (p.dj / p.jours) * 30 >= 100 ? p.gaz_kwh / p.dj : null);
 
@@ -610,6 +612,7 @@ function vueTendances() {
   const { pivots, expl } = etat.d;
   const P = persFiltrees();
   const e = etat.filtreEnergie, s = etat.filtreStatut;
+  const met = METEO_TENDANCE[e], voirMet = !!met && voirMeteo();
   const liste = pivots.filter((p) => (!e || p.cle === e) && (!s || p.statutCle === s));
   const fond = expl.fiches.filter((f) => /tendance/i.test(f.section));
   const compte = (k) => pivots.filter((p) => (!e || p.cle === e) && p.statutCle === k).length;
@@ -619,7 +622,7 @@ function vueTendances() {
       <div class="bascule defile-h" role="group" aria-label="Énergie" id="fEnergie"><button data-e="" aria-pressed="${!e}">Toutes</button>${Object.entries(ENERGIES).map(([k, v]) => `<button data-e="${k}" aria-pressed="${k === e}">${k === 'maison' ? 'Maison' : v.nom}</button>`).join('')}</div>
       <div class="bascule" role="group" aria-label="Statut"><button data-s="" aria-pressed="${!s}">Tous</button>${Object.entries(STATUTS).map(([k, v]) => `<button data-s="${k}" aria-pressed="${s === k}">${v.libelle} (${compte(k)})</button>`).join('')}</div>
     </div>
-    ${e ? carte(`${ENERGIES[e].nom} : relevés et normale du mois`, zone('gPivot', 300) + '<p class="note">Trait plein : par 30 jours. Tirets : médiane du même mois les autres années. Points : points de bascule détectés.</p>') : ''}
+    ${e ? carte(`${ENERGIES[e].nom} : relevés et normale du mois`, zone('gPivot', 300) + '<p class="note">Trait plein : par 30 jours. Tirets gris : médiane du même mois les autres années. Points : points de bascule détectés.' + (voirMet ? ` Tirets verts (axe de droite) : ${met[0] === 'dj' ? 'degrés-jours (plus haut = plus froid)' : 'heures de soleil'}.` : '') + '</p>' + (met && etat.d.meteo ? `<p class="actions">${boutonMeteo()}</p>` : '') + (voirMet ? aide('aide-meteo', 'Courbe météo : comment lire') : '')) : ''}
     ${aide('aide-point-de-bascule')}
     <p class="actions"><button class="bouton" id="ajoutEvt">Ajouter un événement</button> <button class="bouton secondaire" id="iaNouveaux">IA : expliquer les points (${pointsIA(false).length})</button> <button class="bouton secondaire" id="iaTout">Réinterpréter tout</button></p>
     ${carte(`Points de bascule et événements (${liste.length})`, listePivots(liste) + aide('aide-statuts'))}
@@ -631,6 +634,7 @@ function vueTendances() {
   $('#ajoutEvt').onclick = () => editerFiche({ cle: e || 'maison', mois: etat.d.pers.at(-1).mois, nouveau: true });
   main.querySelector('.filtres .bascule[aria-label="Statut"]').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreStatut = b.dataset.s; rendre(); } };
   if (e) {
+    lierMeteo();
     const tous = etat.d.pers;
     const v = P.map((p) => C.par30(p, e));
     const normale = P.map((p) => { const a = tous.filter((q) => q.mois.slice(5) === p.mois.slice(5) && q.mois !== p.mois && q[e] != null).map((q) => C.par30(q, e)).sort((x, y) => x - y); const n = a.length; return n >= 2 ? (n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2) : null; });
@@ -638,7 +642,8 @@ function vueTendances() {
     graphique($('#gPivot'), { labels: P.map(libPer), unite: ENERGIES[e].unite + ' / 30 j', series: [
       { cle: e, nom: ENERGIES[e].nom, data: v },
       { nom: 'Normale du mois', couleur: getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim(), data: normale, tirets: true },
-      { nom: 'Point de bascule', couleur: getComputedStyle(document.documentElement).getPropertyValue('--s-8').trim(), data: marques, points: 6, ligne: false }] });
+      { nom: 'Point de bascule', couleur: getComputedStyle(document.documentElement).getPropertyValue('--s-8').trim(), data: marques, points: 6, ligne: false },
+      ...(voirMet ? [{ nom: met[1], unite: met[2], axe: 'y2', tirets: true, couleur: couleur('6'), data: P.map((p) => C.par30(p, met[0])) }] : [])] });
   }
 }
 
