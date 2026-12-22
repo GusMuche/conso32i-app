@@ -15,6 +15,10 @@ Avec la permission *Contents* en **Read and write**, l'app enregistre directemen
 
 Options d'adresse : `?demo` force la démo ; `?donnees=<url>` lit un dossier de données servi en local (prototype, ex. `python3 -m http.server` à la racine des deux dépôts puis `?donnees=../conso32i-datas/`).
 
+## Interprétation par IA (facultatif)
+
+Clé [Google AI Studio](https://aistudio.google.com/apikey) à coller dans Réglages (gardée dans le navigateur). Écran Tendances : « IA » propose une raison pour les points sans explication, « Réinterpréter tout » revoit aussi les explications existantes. Rien n'est écrit sans validation. Modèles et délai : `js/ia.js`.
+
 ## Données attendues (dépôt privé)
 
 - `data/releves.csv` (obligatoire) : `date, mois_ref, source, gaz_m3, eau_m3, elec_jour, elec_nuit, import_hp, import_hc, export_hp, export_hc, solaire_toit, solaire_arriere, voiture, remarque`. Gaz, eau et index jour/nuit sont cumulés ; import/export, solaire et voiture sont des valeurs de la période.

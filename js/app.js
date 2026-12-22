@@ -5,6 +5,7 @@ import * as C from './calc.js';
 import { detecterPivots } from './pivots.js';
 import { lireExplications, mdEnHtml, STATUTS, statutDe, CATEGORIES, ecrireFiche, supprimerFiche } from './explications.js';
 import { graphique, toutDetruire, couleur } from './charts.js';
+import { lireCleIA, ecrireCleIA, construireDemande, interpreter, DELAI } from './ia.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const main = $('#main');
@@ -519,6 +520,92 @@ function editerFiche({ cle = 'maison', mois = '', fiche = null, pivot = null, no
   dlg.showModal();
 }
 
+// ---------- Interprétation par IA ----------
+// Points à soumettre : ceux sans raison ou « À chercher » ; tout = aussi les explications existantes.
+// Le texte des explications n'est envoyé que pour « Réinterpréter tout ».
+function pointsIA(tout) {
+  const m = new Map();
+  for (const p of etat.d.pivots.filter((x) => !x.evenement)) {
+    const id = `${p.cle}-${p.mois}`;
+    if (!m.has(id)) m.set(id, { id, cle: p.cle, mois: p.mois, fiche: p.fiche, pivot: p, detections: [] });
+    m.get(id).detections.push({ type: p.type, valeur: p.valeur, reference: p.reference, ecart_pct: p.ecart_pct });
+  }
+  for (const f of etat.d.expl.fiches) if (!m.has(f.id)) m.set(f.id, { id: f.id, fiche: f, detections: [] });
+  return [...m.values()].filter((p) => (tout ? p.detections.length || p.fiche?.texte : p.detections.length && (!p.fiche?.texte || p.fiche.statut === 'a-chercher')));
+}
+
+async function lancerIA(tout) {
+  const cle = lireCleIA();
+  if (!cle) { location.hash = 'reglages'; return toast('Ajoutez d’abord une clé Gemini (carte « Interprétation par IA »).', true); }
+  const cibles = pointsIA(tout);
+  if (!cibles.length) return toast('Aucun point à expliquer.');
+  const points = cibles.map(({ id, detections, fiche }) => ({ id, detections, ...(tout && fiche?.texte ? { explication: fiche.texte } : {}) }));
+  const dlg = $('#dlg'), ctl = new AbortController(), debut = Date.now();
+  dlg.innerHTML = `<h2>Interprétation en cours</h2><div class="attente"><span class="tourbillon" aria-hidden="true"></span><p id="iaEtat" role="status"></p></div>
+    <p class="note"><span id="iaSec">0</span> s (${DELAI} s maximum par modèle)</p><p class="actions"><button class="bouton secondaire" id="iaAnnuler">Annuler</button></p>`;
+  dlg.onclose = () => ctl.abort();
+  $('#iaAnnuler').onclick = () => dlg.close();
+  dlg.showModal();
+  const horloge = setInterval(() => { const s = $('#iaSec'); if (s) s.textContent = Math.round((Date.now() - debut) / 1000); }, 1000);
+  try {
+    const demande = construireDemande({ pers: etat.d.pers, points, constantes: K() });
+    const res = await interpreter({ cle, demande, points, signal: ctl.signal,
+      suivi: (m, echec) => { $('#iaEtat').textContent = `${echec ? `Premier modèle : ${echec}. Essai avec ` : 'Demande envoyée à '}${m}…`; } });
+    validerIA(res, cibles);
+  } catch (e) {
+    if (ctl.signal.aborted) return toast('Demande annulée.');
+    dlg.innerHTML = `<h2>Pas de résultat</h2><p>${esc(e.message)}</p><p class="actions"><button class="bouton" id="iaFermer">Fermer</button></p>`;
+    $('#iaFermer').onclick = () => dlg.close();
+  } finally { clearInterval(horloge); }
+}
+
+// Propositions vues une par une : rien n'est écrit sans « Valider ».
+function validerIA({ modele, propositions }, cibles) {
+  const dlg = $('#dlg'), VERDICT = { nouveau: 'Nouvelle raison', completer: 'À compléter', contredire: 'Contredite par les chiffres' };
+  const cible = (x) => cibles.find((c) => c.id === x.id);
+  const nom = (c) => c.fiche?.titre || titreAuto(c.cle, c.mois, c.pivot);
+  const gardees = propositions.filter((x) => x.verdict === 'garder'), aVoir = propositions.filter((x) => x.verdict !== 'garder');
+  let i = 0, ecrites = 0;
+  dlg.onclose = null;
+  const options = (o, sel) => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${v}</option>`).join('');
+  const afficher = () => {
+    if (i >= aVoir.length) {
+      const sans = cibles.length - propositions.length;
+      dlg.innerHTML = `<h2>Terminé</h2><p>${ecrites} raison${ecrites > 1 ? 's' : ''} enregistrée${ecrites > 1 ? 's' : ''}, ${aVoir.length - ecrites} passée${aVoir.length - ecrites > 1 ? 's' : ''}.${sans ? ` ${sans} point${sans > 1 ? 's' : ''} sans réponse de l’IA.` : ''}</p>
+        ${gardees.length ? `<p><strong>À garder telles quelles (${gardees.length})</strong></p><ul>${gardees.map((x) => `<li><strong>${esc(nom(cible(x)))}</strong> : ${esc(x.motif)}</li>`).join('')}</ul>` : ''}
+        <p class="actions"><button class="bouton" id="iaFermer">Fermer</button></p>`;
+      $('#iaFermer').onclick = () => dlg.close();
+      return;
+    }
+    const x = aVoir[i], c = cible(x), f = c.fiche;
+    // L'IA ne confirme jamais une cause : « piste », sauf complément d'une fiche existante.
+    const statut = x.verdict === 'completer' ? f.statut : 'piste';
+    dlg.innerHTML = `<form class="form" id="fIA"><h2>Proposition ${i + 1} sur ${aVoir.length}</h2>
+      <p><strong>${esc(nom(c))}</strong><br><span class="note">${VERDICT[x.verdict]} · ${esc(modele)}</span></p>
+      ${f?.texte ? `<div class="carte-int"><h3>Explication actuelle</h3>${statutBadge(f.statut)}${mdEnHtml(f.texte)}</div>` : ''}
+      ${x.motif ? `<p class="note">${esc(x.motif)}</p>` : ''}
+      <label>Raison proposée <textarea name="texte" rows="6" required>${esc(x.texte)}</textarea></label>
+      <label>Statut <select name="statut">${options(STATUTS_NOMS, statut)}</select></label>
+      <label>Catégorie <select name="categorie">${options(CATEGORIES, x.verdict === 'completer' ? f.categorie : x.categorie)}</select></label>
+      <p class="alerte-saisie bloquant" id="iaErreur" role="alert" hidden></p>
+      <p class="actions"><button class="bouton" type="submit">Valider</button> <button class="bouton secondaire" type="button" id="iaPasser">Passer</button> <button class="bouton secondaire" type="button" id="iaArreter">Arrêter</button></p></form>`;
+    dlg.scrollTop = 0;
+    $('#iaPasser').onclick = () => { i++; afficher(); };
+    $('#iaArreter').onclick = () => dlg.close();
+    $('#fIA').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const d = new FormData(ev.target), boutons = dlg.querySelectorAll('button');
+      boutons.forEach((b) => { b.disabled = true; });
+      const md = ecrireFiche(etat.brut.explications, { id: c.id, titre: nom(c), statut: d.get('statut'), categorie: d.get('categorie'), texte: String(d.get('texte')), manuel: !!f?.manuel });
+      if (await enregistrer('explications', md, `Raison proposée par IA et validée : ${c.id}`, () => { etat.brut.explications = md; })) { ecrites++; i++; afficher(); return; }
+      boutons.forEach((b) => { b.disabled = false; });
+      $('#iaErreur').textContent = $('#toast').textContent; $('#iaErreur').hidden = false;
+    };
+  };
+  afficher();
+}
+const STATUTS_NOMS = Object.fromEntries(Object.entries(STATUTS).map(([k, v]) => [k, v.libelle]));
+
 function vueTendances() {
   const { pivots, expl } = etat.d;
   const P = persFiltrees();
@@ -534,11 +621,13 @@ function vueTendances() {
     </div>
     ${e ? carte(`${ENERGIES[e].nom} : relevés et normale du mois`, zone('gPivot', 300) + '<p class="note">Trait plein : par 30 jours. Tirets : médiane du même mois les autres années. Points : points de bascule détectés.</p>') : ''}
     ${aide('aide-point-de-bascule')}
-    <p class="actions"><button class="bouton" id="ajoutEvt">Ajouter un événement</button></p>
+    <p class="actions"><button class="bouton" id="ajoutEvt">Ajouter un événement</button> <button class="bouton secondaire" id="iaNouveaux">IA : expliquer les points (${pointsIA(false).length})</button> <button class="bouton secondaire" id="iaTout">Réinterpréter tout</button></p>
     ${carte(`Points de bascule et événements (${liste.length})`, listePivots(liste) + aide('aide-statuts'))}
     ${fond.length ? carte('Tendances de fond', fond.map((f) => `<div class="pivot"><div class="p-tete"><strong>${esc(f.titre.replace(/^tendance-/, '').replace(/-/g, ' '))}</strong> ${statutBadge(f.statut)}</div>${mdEnHtml(f.texte)}</div>`).join('')) : ''}`;
   $('#fEnergie button[aria-pressed="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   $('#fEnergie').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreEnergie = b.dataset.e; rendre(); } };
+  $('#iaNouveaux').onclick = () => lancerIA(false);
+  $('#iaTout').onclick = () => lancerIA(true);
   $('#ajoutEvt').onclick = () => editerFiche({ cle: e || 'maison', mois: etat.d.pers.at(-1).mois, nouveau: true });
   main.querySelector('.filtres .bascule[aria-label="Statut"]').onclick = (ev) => { const b = ev.target.closest('button'); if (b) { etat.filtreStatut = b.dataset.s; rendre(); } };
   if (e) {
@@ -778,6 +867,11 @@ function vueReglages() {
           <li>Copier le jeton ici. Il reste dans ce navigateur (stockage local) et n'est envoyé qu'à api.github.com.</li>
         </ol>
       </details>`)}
+    ${carte('Interprétation par IA', `
+      <form id="fIACle" class="form"><label>Clé Gemini <input name="cle" type="password" value="${esc(lireCleIA())}" autocomplete="off"></label>
+        <p class="actions"><button class="bouton" type="submit">Enregistrer la clé</button> <button class="bouton secondaire" type="button" id="iaOublier">Oublier la clé</button></p></form>
+      <p class="note">Clé à créer sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. Elle reste dans ce navigateur et n’est envoyée qu’à Google. Boutons dans l’écran Tendances.</p>
+      <p class="note">Envoyé à Google : les consommations par mois, la météo et les points détectés. « Réinterpréter tout » envoie aussi le texte de vos explications. Jamais envoyés : le jeton GitHub, les index, les coûts et les remarques des relevés.</p>`)}
     ${etat.brut ? carte('Constantes', `<form id="fConst" class="form">
       ${CONST_CHAMPS.map(([cle, lib, type, aideTxt]) => `<label>${lib} <input name="${cle}" ${type === 'n' ? 'inputmode="decimal"' : `type="${type}"`} value="${esc(type === 'n' ? String(K()[cle]).replace('.', ',') : K()[cle])}" required><small>${aideTxt}</small></label>`).join('')}
       <p class="actions"><button class="bouton" type="submit">Enregistrer et recalculer</button> <button class="bouton secondaire" type="button" id="constDefaut">Valeurs par défaut</button></p></form>`) : ''}
@@ -787,6 +881,8 @@ function vueReglages() {
     ${carte('Export Numbers', '<p class="note">À venir (phase D bis) : un fichier Numbers complété avec toutes les données, au format du fichier d’origine.</p><p class="actions"><button class="bouton secondaire" disabled>Exporter en Numbers</button></p>')}
     ${etat.d?.expl ? carte('Aide', Object.entries(etat.d.expl.aides).map(([k, t]) => `<h3>${esc(k.replace(/^aide-/, '').replace(/-/g, ' '))}</h3>${mdEnHtml(t)}`).join('')) : ''}`;
   $('#fCfg').onsubmit = (ev) => { ev.preventDefault(); const f = new FormData(ev.target); Object.assign(etat.cfg, Object.fromEntries(['owner', 'repo', 'branch', 'token'].map((k) => [k, String(f.get(k)).trim()])), { mode: '' }); ecrireConfig(etat.cfg); location.hash = 'accueil'; demarrer(); };
+  $('#fIACle').onsubmit = (ev) => { ev.preventDefault(); ecrireCleIA(String(new FormData(ev.target).get('cle')).trim()); toast(lireCleIA() ? 'Clé enregistrée dans ce navigateur.' : 'Clé effacée.'); };
+  $('#iaOublier').onclick = () => { ecrireCleIA(''); $('#fIACle').elements.cle.value = ''; toast('Clé effacée.'); };
   if (etat.brut) {
     const sauver = (obj) => enregistrer('constantes', JSON.stringify(obj, null, 2) + '\n', 'Constantes', () => { etat.brut.constantes = obj; });
     $('#fConst').onsubmit = (ev) => {
