@@ -37,13 +37,20 @@ export function graphique(canvas, { type = 'line', labels, series, unite, empile
   // Ligne de moyenne (tirets) de la période affichée, pour chaque série marquée moyenne.
   for (const s of series.filter((x) => x.moyenne)) {
     const v = s.data.filter((x) => x != null);
-    if (v.length) ds.push({ type: 'line', label: `Moyenne ${s.nom}`, moy: true, data: labels.map(() => v.reduce((a, b) => a + b, 0) / v.length),
+    if (v.length) ds.push({ type: 'line', label: `Moyenne ${s.nom}`, moy: true, src: series.indexOf(s), data: labels.map(() => v.reduce((a, b) => a + b, 0) / v.length),
       borderColor: s.couleur || couleur(s.cle), borderWidth: 2, borderDash: [2, 3], pointRadius: 0, pointHoverRadius: 0, order: 0 });
   }
   // Deuxième axe (à droite) pour une série d'une autre unité (ex. heures de soleil).
   const s2 = series.find((s) => s.axe === 'y2');
   if (s2) opts.scales.y2 = { position: 'right', beginAtZero: true, grid: { display: false }, border: { display: false }, ticks: { color: css('--ink-2'), callback: (v) => fmt.format(v) }, title: { display: true, text: s2.unite, color: css('--ink-2') } };
   if (s2) opts.plugins.tooltip.callbacks.label = (c) => `${c.dataset.label} : ${c.parsed.y == null ? '–' : fmt.format(c.parsed.y)} ${series[c.datasetIndex]?.unite || unite}`;
+  // Masquer une série (clic sur la légende) masque aussi sa moyenne.
+  opts.plugins.legend.onClick = (e, it, lg) => {
+    window.Chart.defaults.plugins.legend.onClick(e, it, lg);
+    const c = lg.chart;
+    c.data.datasets.forEach((d, i) => { if (d.moy) c.setDatasetVisibility(i, c.isDatasetVisible(d.src)); });
+    c.update();
+  };
   if (onClic) opts.onClick = (_, els) => { if (els.length) onClic(els[0].index); };
   const ch = new window.Chart(canvas, { type, data: { labels, datasets: ds }, options: opts });
   instances.set(canvas, ch);
