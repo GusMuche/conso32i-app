@@ -312,6 +312,17 @@ function grapheAnnees(id, champ, unite, conv = (x) => x) {
 }
 
 
+// Fiche et point de bascule d'un relevé (pas pour les périodes regroupées).
+const ficheRef = (cle, p) => !p.pas && etat.d.expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
+const pivotRef = (cle, p) => !p.pas && etat.d.pivots.find((q) => q.cle === cle && q.mois === p.mois);
+// Points d'explication (pages d'énergie et Tendances) : rouge = à expliquer, orange clair = expliqué.
+function pointsExplication(cle, P, v) {
+  const st = P.map((p) => { const f = ficheRef(cle, p), q = pivotRef(cle, p); return f ? f.statut || 'a-chercher' : q ? q.statutCle : null; });
+  return [
+    { nom: 'À expliquer', couleur: couleur('8'), data: v.map((x, i) => (st[i] && st[i] !== 'explique' ? x : null)), repere: 'circle', taille: 6 },
+    { nom: 'Expliqué', couleur: '#f7b977', data: v.map((x, i) => (st[i] === 'explique' ? x : null)), repere: 'circle', taille: 6 }];
+}
+
 // Une barre par relevé (par 30 jours). Repère : même mois N−1. Points : rouge à expliquer, orange clair expliqué.
 // Toucher une barre affiche le détail (jours réels, alerte hors bornes) et la fiche, modifiable.
 const ciblePour = (cle) => { const c = etat.cible; etat.cible = null; return c && c.cle === cle ? c.mois : null; };
@@ -322,9 +333,7 @@ function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null, ext
   const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   const v = P.map((p) => vPas(p, champ)), u30 = uPas();
   const nm1 = P.map((p) => { const m = `${+p.mois.slice(0, 4) - 1}${p.mois.slice(4)}`; const q = tous.find((x) => x.mois === m); return q ? vPas(q, champ) : null; });
-  const ficheDe = (p) => !p.pas && etat.d.expl.fiches.find((f) => f.id === `${cle}-${p.mois}`);
-  const pivotDe = (p) => !p.pas && etat.d.pivots.find((q) => q.cle === cle && q.mois === p.mois);
-  const expl = (p) => { const f = ficheDe(p), q = pivotDe(p); return (f ? f.statut : q ? q.statutCle : null) === 'explique'; };
+  const ficheDe = (p) => ficheRef(cle, p), pivotDe = (p) => pivotRef(cle, p);
   const k = K(), hors = (p) => p.jours < k.jours_min || p.jours > k.jours_max;
     const fx = dec ? f1 : f0;
   const detail = (i) => {
@@ -345,9 +354,7 @@ function barresReleves(id, P0, champ, cle, unite, dec = 0, moisCible = null, ext
   graphique($('#' + id), { type: 'bar', labels: P.map(libPer), unite: unite + ' / ' + u30, onClic: detail, series: [
     { cle, nom: ENERGIES[cle].nom, data: v, moyenne: true },
     { nom: etat.pas === 1 ? 'Même mois N−1' : 'Même période N−1', couleur: css('--ink'), data: nm1, repere: 'line', taille: 10 },
-    // Points d'explication : rouge = à expliquer, orange clair = expliqué.
-    { nom: 'À expliquer', couleur: css('--s-8'), data: P.map((p, i) => (!expl(p) && (ficheDe(p) || pivotDe(p)) ? v[i] : null)), repere: 'circle', taille: 6 },
-    { nom: 'Expliqué', couleur: '#f7b977', data: P.map((p, i) => (expl(p) ? v[i] : null)), repere: 'circle', taille: 6 },
+    ...pointsExplication(cle, P, v),
     ...(extra ? [extra(P)] : [])] });
   const iCible = moisCible ? P.map((p) => p.mois).lastIndexOf(moisCible) : -1;
   if (P.length) detail(iCible >= 0 ? iCible : P.length - 1);
@@ -622,7 +629,7 @@ function vueTendances() {
       <div class="bascule defile-h" role="group" aria-label="Énergie" id="fEnergie"><button data-e="" aria-pressed="${!e}">Toutes</button>${Object.entries(ENERGIES).map(([k, v]) => `<button data-e="${k}" aria-pressed="${k === e}">${k === 'maison' ? 'Maison' : v.nom}</button>`).join('')}</div>
       <div class="bascule" role="group" aria-label="Statut"><button data-s="" aria-pressed="${!s}">Tous</button>${Object.entries(STATUTS).map(([k, v]) => `<button data-s="${k}" aria-pressed="${s === k}">${v.libelle} (${compte(k)})</button>`).join('')}</div>
     </div>
-    ${e ? carte(`${ENERGIES[e].nom} : relevés et normale du mois`, zone('gPivot', 300) + '<p class="note">Trait plein : par 30 jours. Tirets gris : médiane du même mois les autres années. Points : points de bascule détectés.' + (voirMet ? ` Tirets verts (axe de droite) : ${met[0] === 'dj' ? 'degrés-jours (plus haut = plus froid)' : 'heures de soleil'}.` : '') + '</p>' + (met && etat.d.meteo ? `<p class="actions">${boutonMeteo()}</p>` : '') + (voirMet ? aide('aide-meteo', 'Courbe météo : comment lire') : '')) : ''}
+    ${e ? carte(`${ENERGIES[e].nom} : relevés et normale du mois`, zone('gPivot', 300) + '<p class="note">Trait plein : par 30 jours. Tirets gris : médiane du même mois les autres années. Points : rouge à expliquer, orange clair expliqué.' + (voirMet ? ` Tirets verts (axe de droite) : ${met[0] === 'dj' ? 'degrés-jours (plus haut = plus froid)' : 'heures de soleil'}.` : '') + '</p>' + (met && etat.d.meteo ? `<p class="actions">${boutonMeteo()}</p>` : '') + (voirMet ? aide('aide-meteo', 'Courbe météo : comment lire') : '')) : ''}
     ${aide('aide-point-de-bascule')}
     <p class="actions"><button class="bouton" id="ajoutEvt">Ajouter un événement</button> <button class="bouton secondaire" id="iaNouveaux">IA : expliquer les points (${pointsIA(false).length})</button> <button class="bouton secondaire" id="iaTout">Réinterpréter tout</button></p>
     ${carte(`Points de bascule et événements (${liste.length})`, listePivots(liste) + aide('aide-statuts'))}
@@ -638,11 +645,10 @@ function vueTendances() {
     const tous = etat.d.pers;
     const v = P.map((p) => C.par30(p, e));
     const normale = P.map((p) => { const a = tous.filter((q) => q.mois.slice(5) === p.mois.slice(5) && q.mois !== p.mois && q[e] != null).map((q) => C.par30(q, e)).sort((x, y) => x - y); const n = a.length; return n >= 2 ? (n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2) : null; });
-    const marques = P.map((p, i) => (pivots.some((q) => q.cle === e && q.mois === p.mois) ? v[i] : null));
     graphique($('#gPivot'), { labels: P.map(libPer), unite: ENERGIES[e].unite + ' / 30 j', series: [
       { cle: e, nom: ENERGIES[e].nom, data: v },
       { nom: 'Normale du mois', couleur: getComputedStyle(document.documentElement).getPropertyValue('--ink-2').trim(), data: normale, tirets: true },
-      { nom: 'Point de bascule', couleur: getComputedStyle(document.documentElement).getPropertyValue('--s-8').trim(), data: marques, points: 6, ligne: false },
+      ...pointsExplication(e, P, v),
       ...(voirMet ? [{ nom: met[1], unite: met[2], axe: 'y2', tirets: true, couleur: couleur('6'), data: P.map((p) => C.par30(p, met[0])) }] : [])] });
   }
 }
