@@ -542,15 +542,15 @@ async function lancerIA(tout) {
   const points = cibles.map(({ id, detections, fiche }) => ({ id, detections, ...(tout && fiche?.texte ? { explication: fiche.texte } : {}) }));
   const dlg = $('#dlg'), ctl = new AbortController(), debut = Date.now();
   dlg.innerHTML = `<h2>Interprétation en cours</h2><div class="attente"><span class="tourbillon" aria-hidden="true"></span><p id="iaEtat" role="status"></p></div>
-    <p class="note"><span id="iaSec">0</span> s (${DELAI} s maximum par modèle)</p><p class="actions"><button class="bouton secondaire" id="iaAnnuler">Annuler</button></p>`;
+    <p class="note"><span id="iaSec">0</span> s (${DELAI} s maximum par essai)</p><p class="actions"><button class="bouton secondaire" id="iaAnnuler">Annuler</button></p>`;
   dlg.onclose = () => ctl.abort();
   $('#iaAnnuler').onclick = () => dlg.close();
   dlg.showModal();
   const horloge = setInterval(() => { const s = $('#iaSec'); if (s) s.textContent = Math.round((Date.now() - debut) / 1000); }, 1000);
   try {
-    const demande = construireDemande({ pers: etat.d.pers, points, constantes: K() });
+    const demande = (lot) => construireDemande({ pers: etat.d.pers, points: lot, constantes: K() });
     const res = await interpreter({ cle, demande, points, signal: ctl.signal,
-      suivi: (m, echec) => { $('#iaEtat').textContent = `${echec ? `Premier modèle : ${echec}. Essai avec ` : 'Demande envoyée à '}${m}…`; } });
+      suivi: (t) => { const p = $('#iaEtat'); if (p) p.textContent = t; } });
     validerIA(res, cibles);
   } catch (e) {
     if (ctl.signal.aborted) return toast('Demande annulée.');
@@ -560,7 +560,7 @@ async function lancerIA(tout) {
 }
 
 // Propositions vues une par une : rien n'est écrit sans « Valider ».
-function validerIA({ modele, propositions }, cibles) {
+function validerIA({ propositions, arret }, cibles) {
   const dlg = $('#dlg'), VERDICT = { nouveau: 'Nouvelle raison', completer: 'À compléter', contredire: 'Contredite par les chiffres' };
   const cible = (x) => cibles.find((c) => c.id === x.id);
   const nom = (c) => c.fiche?.titre || titreAuto(c.cle, c.mois, c.pivot);
@@ -571,7 +571,7 @@ function validerIA({ modele, propositions }, cibles) {
   const afficher = () => {
     if (i >= aVoir.length) {
       const sans = cibles.length - propositions.length;
-      dlg.innerHTML = `<h2>Terminé</h2><p>${ecrites} raison${ecrites > 1 ? 's' : ''} enregistrée${ecrites > 1 ? 's' : ''}, ${aVoir.length - ecrites} passée${aVoir.length - ecrites > 1 ? 's' : ''}.${sans ? ` ${sans} point${sans > 1 ? 's' : ''} sans réponse de l’IA.` : ''}</p>
+      dlg.innerHTML = `<h2>Terminé</h2><p>${ecrites} raison${ecrites > 1 ? 's' : ''} enregistrée${ecrites > 1 ? 's' : ''}, ${aVoir.length - ecrites} passée${aVoir.length - ecrites > 1 ? 's' : ''}.${sans ? ` ${sans} point${sans > 1 ? 's' : ''} sans réponse de l’IA.` : ''}</p>${arret ? `<p class="note">${esc(arret)}</p>` : ''}
         ${gardees.length ? `<p><strong>À garder telles quelles (${gardees.length})</strong></p><ul>${gardees.map((x) => `<li><strong>${esc(nom(cible(x)))}</strong> : ${esc(x.motif)}</li>`).join('')}</ul>` : ''}
         <p class="actions"><button class="bouton" id="iaFermer">Fermer</button></p>`;
       $('#iaFermer').onclick = () => dlg.close();
@@ -581,7 +581,7 @@ function validerIA({ modele, propositions }, cibles) {
     // L'IA ne confirme jamais une cause : « piste », sauf complément d'une fiche existante.
     const statut = x.verdict === 'completer' ? f.statut : 'piste';
     dlg.innerHTML = `<form class="form" id="fIA"><h2>Proposition ${i + 1} sur ${aVoir.length}</h2>
-      <p><strong>${esc(nom(c))}</strong><br><span class="note">${VERDICT[x.verdict]} · ${esc(modele)}</span></p>
+      <p><strong>${esc(nom(c))}</strong><br><span class="note">${VERDICT[x.verdict]} · ${esc(x.modele)}</span></p>
       ${f?.texte ? `<div class="carte-int"><h3>Explication actuelle</h3>${statutBadge(f.statut)}${mdEnHtml(f.texte)}</div>` : ''}
       ${x.motif ? `<p class="note">${esc(x.motif)}</p>` : ''}
       <label>Raison proposée <textarea name="texte" rows="6" required>${esc(x.texte)}</textarea></label>
