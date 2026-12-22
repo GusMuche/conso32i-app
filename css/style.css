@@ -129,3 +129,6 @@ a.bouton.petit { display: inline-flex; align-items: center; }
 .filtres { flex-direction: column; align-items: flex-start; }
 .prop-meteo { border-left: 3px solid var(--ink-2); padding: .3rem .7rem; margin: .4rem 0; background: var(--plan); border-radius: 0 8px 8px 0; font-size: .9rem; }
 .prop-meteo p { margin: .2rem 0; }
+.attente { display: flex; align-items: center; gap: .75rem; }
+.tourbillon { flex: 0 0 auto; width: 28px; height: 28px; border: 3px solid var(--grid); border-top-color: var(--accent); border-radius: 50%; animation: tourner 1s linear infinite; }
+@keyframes tourner { to { transform: rotate(360deg); } }
